@@ -1093,6 +1093,11 @@ impl ModelManager {
         Ok(manager)
     }
 
+    /// Ordner, in dem Modelldateien liegen (auch von Hand eingelegte werden erkannt).
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
     pub fn get_available_models(&self) -> Vec<ModelInfo> {
         let mut list: Vec<ModelInfo> = {
             let models = self.available_models.lock().unwrap();

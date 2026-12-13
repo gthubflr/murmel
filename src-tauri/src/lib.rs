@@ -808,6 +808,8 @@ pub fn run(cli_args: CliArgs) {
             android_bridge::android_clock_apps,
             backup::export_backup,
             backup::import_backup,
+            backup::export_model,
+            backup::import_model,
             android_selftest::selftest_transcribe,
             android_selftest::speed_test,
             trigger_update_check,

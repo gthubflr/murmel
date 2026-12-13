@@ -153,6 +153,21 @@ function ModelCard({ model }: { model: ModelInfo }) {
   const progress = useModelStore((s) => s.downloadProgress[model.id]);
   const { downloadModel, cancelDownload, selectModel, deleteModel } =
     useModelStore.getState();
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const saveCopy = async () => {
+    setSaving(true);
+    setSaveMsg(null);
+    try {
+      await invoke("export_model", { modelId: model.id });
+      setSaveMsg({ ok: true, text: S.modelSaved });
+    } catch (e) {
+      setSaveMsg({ ok: false, text: String(e) });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const [wait10, setWait10] = useState<number | null>(() =>
     loadWait10(model.id),
@@ -223,6 +238,15 @@ function ModelCard({ model }: { model: ModelInfo }) {
         )}
         {!downloading && !verifying && model.is_downloaded && (
           <button
+            className="m-btn ghost"
+            disabled={saving}
+            onClick={() => void saveCopy()}
+          >
+            {saving ? S.modelSaving : S.modelSave}
+          </button>
+        )}
+        {!downloading && !verifying && model.is_downloaded && (
+          <button
             className="m-btn danger"
             onClick={() => {
               if (window.confirm(S.deleteConfirm)) void deleteModel(model.id);
@@ -232,6 +256,9 @@ function ModelCard({ model }: { model: ModelInfo }) {
           </button>
         )}
       </div>
+      {saveMsg && (
+        <div className={`m-result${saveMsg.ok ? "" : " bad"}`}>{saveMsg.text}</div>
+      )}
       {model.is_downloaded && !downloading && !verifying && (
         <SpeedTest modelId={model.id} onMeasured={setWait10} />
       )}
@@ -245,6 +272,23 @@ function ModelsTab() {
   const currentModel = useModelStore((s) => s.currentModel);
   const [showAll, setShowAll] = useState(false);
   const [query, setQuery] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
+
+  const importModel = async () => {
+    setImporting(true);
+    setImportMsg(null);
+    try {
+      const text = await invoke<string>("import_model");
+      setImportMsg({ ok: true, text });
+    } catch (e) {
+      setImportMsg({ ok: false, text: String(e) });
+    } finally {
+      setImporting(false);
+    }
+  };
 
   const active = models.find((m) => m.id === currentModel);
   const searching = query.trim().length > 0;
@@ -320,6 +364,20 @@ function ModelsTab() {
           {showAll ? S.showSuitable : S.showAll}
         </button>
       )}
+      <div className="m-card">
+        <h3>{S.modelImportTitle}</h3>
+        <p className="m-note">{S.modelImportHint}</p>
+        <button
+          className="m-btn ghost"
+          disabled={importing}
+          onClick={() => void importModel()}
+        >
+          {importing ? S.modelImporting : S.modelImport}
+        </button>
+        {importMsg && (
+          <div className={`m-result${importMsg.ok ? "" : " bad"}`}>{importMsg.text}</div>
+        )}
+      </div>
     </>
   );
 }

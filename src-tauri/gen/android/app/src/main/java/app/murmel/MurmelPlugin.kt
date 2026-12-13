@@ -71,6 +71,17 @@ class TimeArgs {
 }
 
 @InvokeArg
+class ModelExportArgs {
+  var path: String = ""
+  var name: String = ""
+}
+
+@InvokeArg
+class ModelImportArgs {
+  var dir: String = ""
+}
+
+@InvokeArg
 class BackupArgs {
   var json: String = ""
   var password: String = ""
@@ -395,6 +406,84 @@ class MurmelPlugin(private val activity: Activity) : Plugin(activity) {
         } else {
           invoke.resolve(backupResult(true, json = String(plain)))
         }
+      } catch (e: Exception) {
+        invoke.resolve(backupResult(false, "Datei lässt sich nicht lesen"))
+      }
+    }.start()
+  }
+
+  // ---- Modelldateien sichern und einlesen ----
+
+  /** Dateidialog „Speichern unter“, dann wird die Modelldatei dorthin kopiert. */
+  @Command
+  fun modelExport(invoke: Invoke) {
+    val args = invoke.parseArgs(ModelExportArgs::class.java)
+    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("application/octet-stream")
+      .putExtra(Intent.EXTRA_TITLE, args.name)
+    startActivityForResult(invoke, intent, "modelExportDone")
+  }
+
+  @app.tauri.annotation.ActivityCallback
+  fun modelExportDone(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri == null) {
+      invoke.resolve(backupResult(false, "Abgebrochen"))
+      return
+    }
+    val args = invoke.parseArgs(ModelExportArgs::class.java)
+    Thread {
+      try {
+        java.io.File(args.path).inputStream().use { input ->
+          activity.contentResolver.openOutputStream(uri, "wt")!!.use { out -> input.copyTo(out, 1 shl 20) }
+        }
+        invoke.resolve(backupResult(true))
+      } catch (e: Exception) {
+        invoke.resolve(backupResult(false, "Sichern fehlgeschlagen"))
+      }
+    }.start()
+  }
+
+  /** Dateidialog „Öffnen“, dann wird die Datei in den Modellordner kopiert (mit Prüfsumme). */
+  @Command
+  fun modelImport(invoke: Invoke) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("*/*")
+    startActivityForResult(invoke, intent, "modelImportDone")
+  }
+
+  @app.tauri.annotation.ActivityCallback
+  fun modelImportDone(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri == null) {
+      invoke.resolve(backupResult(false, "Abgebrochen"))
+      return
+    }
+    val args = invoke.parseArgs(ModelImportArgs::class.java)
+    Thread {
+      try {
+        val name = activity.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+          val column = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+          if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+        } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "modell"
+        val tmp = java.io.File(args.dir, "murmel-import.tmp")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        activity.contentResolver.openInputStream(uri)!!.use { input ->
+          tmp.outputStream().use { out ->
+            val buffer = ByteArray(1 shl 20)
+            while (true) {
+              val n = input.read(buffer)
+              if (n < 0) break
+              digest.update(buffer, 0, n)
+              out.write(buffer, 0, n)
+            }
+          }
+        }
+        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+        val json = JSObject().put("name", name).put("sha256", sha).put("tmp", tmp.absolutePath)
+        invoke.resolve(backupResult(true, json = json.toString()))
       } catch (e: Exception) {
         invoke.resolve(backupResult(false, "Datei lässt sich nicht lesen"))
       }

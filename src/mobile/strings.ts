@@ -52,6 +52,14 @@ export const S = {
   silenceHint:
     "Kurze Werte sind schnell, schneiden aber Denkpausen ab. Mit 2 bis 3 Sekunden fährt man meist gut.",
   seconds: "s",
+  modelSave: "Kopie sichern",
+  modelSaving: "Sichere …",
+  modelSaved: "Modelldatei gesichert",
+  modelImportTitle: "Modell aus Datei einlesen",
+  modelImportHint:
+    "Liest eine gesicherte Modelldatei (.gguf) ein, auch wenn sie online nicht mehr zu haben ist. Bei bekannten Modellen wird die Prüfsumme kontrolliert. Große Dateien brauchen eine Weile.",
+  modelImport: "Datei wählen …",
+  modelImporting: "Lese ein …",
   backupTitle: "Sicherung",
   backupHint:
     "Speichert alle Einstellungen von Murmel (Aufnahme, Sprachbefehle, Lichter mit Passwörtern, Uhr-App) und das gewählte Modell in einer verschlüsselten Datei. Die Modelldatei selbst ist nicht enthalten. Ohne das Passwort lässt sich die Datei nicht öffnen und es gibt keine Wiederherstellung.",
