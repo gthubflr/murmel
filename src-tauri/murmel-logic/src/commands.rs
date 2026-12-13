@@ -1,0 +1,1155 @@
+//! Sprachbefehle: Schlüsselwort erkennen, Satz in Befehle zerlegen, App-Namen zuordnen.
+
+/// Ein-/Ausschalten oder umschalten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    Off,
+    Toggle,
+}
+
+/// Welche Einstellungsseite geöffnet wird.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    General,
+    Wifi,
+    Bluetooth,
+}
+
+/// Ein ausführbarer Befehl.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    OpenApp(String),
+    Home,
+    Back,
+    LockScreen,
+    Screenshot,
+    Torch(Switch),
+    MusicPlay,
+    MusicPause,
+    MusicNext,
+    MusicPrevious,
+    VolumeUp,
+    VolumeDown,
+    Timer { seconds: u32 },
+    Alarm { hour: u8, minute: u8 },
+    PowerMenu,
+    OpenSettings(SettingsPage),
+    /// App schließen: nur wenn sie im Vordergrund ist, dann Startseite. `None` = die
+    /// gerade offene App.
+    CloseApp(Option<String>),
+    /// Klingelnden/laufenden Timer stoppen, oder (`delete`) löschen.
+    TimerStop { delete: bool },
+    /// Wecker stoppen, oder (`delete`) löschen.
+    AlarmStop { delete: bool },
+    /// Pausierten Timer weiterlaufen lassen.
+    TimerResume,
+    /// Alle Timer löschen.
+    TimerDeleteAll,
+    /// Wann klingelt der nächste Wecker?
+    NextAlarm,
+    /// Weckerliste der Uhr-App öffnen.
+    ShowAlarms,
+    /// Wecker für einen Wochentag (1 = Sonntag … 7 = Samstag, wie `Calendar`).
+    AlarmDay { hour: u8, minute: u8, weekday: u8 },
+    /// Webadresse öffnen, optional in einer bestimmten App (Name wie gesprochen).
+    OpenUrl { url: String, app: Option<String> },
+    /// Licht schalten. `target`: gesprochene Bezeichnung, siehe [`match_devices`].
+    Light { target: String, on: bool },
+}
+
+impl Command {
+    /// Kurze Beschriftung für die Rückmeldung. `app_label`: der echte Name der App.
+    pub fn describe(&self, app_label: Option<&str>) -> String {
+        match self {
+            Command::OpenApp(name) => format!("Öffne {}", app_label.unwrap_or(name)),
+            Command::Home => "Startseite".into(),
+            Command::Back => "Zurück".into(),
+            Command::LockScreen => "Bildschirm gesperrt".into(),
+            Command::Screenshot => "Screenshot".into(),
+            Command::Torch(Switch::On) => "Taschenlampe an".into(),
+            Command::Torch(Switch::Off) => "Taschenlampe aus".into(),
+            Command::Torch(Switch::Toggle) => "Taschenlampe".into(),
+            Command::MusicPlay => "Musik".into(),
+            Command::MusicPause => "Pause".into(),
+            Command::MusicNext => "Nächstes Lied".into(),
+            Command::MusicPrevious => "Vorheriges Lied".into(),
+            Command::VolumeUp => "Lauter".into(),
+            Command::VolumeDown => "Leiser".into(),
+            Command::Timer { seconds } => format!("Timer {}", duration_text(*seconds)),
+            Command::Alarm { hour, minute } => format!("Wecker {hour:02}:{minute:02}"),
+            Command::PowerMenu => "Ausschaltmenü".into(),
+            Command::TimerResume => "Timer läuft weiter".into(),
+            Command::TimerDeleteAll => "Alle Timer gelöscht".into(),
+            Command::Light { on: true, .. } => "Licht an".into(),
+            Command::Light { on: false, .. } => "Licht aus".into(),
+            Command::NextAlarm => "Nächster Wecker".into(),
+            Command::ShowAlarms => "Weckerliste".into(),
+            Command::AlarmDay { hour, minute, weekday } => {
+                format!("Wecker {} {hour:02}:{minute:02}", weekday_short(*weekday))
+            }
+            Command::OpenUrl { url, .. } => {
+                format!("Öffne {}", url.trim_start_matches("https://"))
+            }
+            Command::CloseApp(_) => "App geschlossen".into(),
+            Command::TimerStop { delete: false } => "Timer gestoppt".into(),
+            Command::TimerStop { delete: true } => "Timer gelöscht".into(),
+            Command::AlarmStop { delete: false } => "Wecker gestoppt".into(),
+            Command::AlarmStop { delete: true } => "Wecker gelöscht".into(),
+            Command::OpenSettings(SettingsPage::General) => "Einstellungen".into(),
+            Command::OpenSettings(SettingsPage::Wifi) => "WLAN-Einstellungen".into(),
+            Command::OpenSettings(SettingsPage::Bluetooth) => "Bluetooth-Einstellungen".into(),
+        }
+    }
+}
+
+fn weekday_short(day: u8) -> &'static str {
+    ["", "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"].get(day as usize).copied().unwrap_or("")
+}
+
+/// Wochentag als Zahl (1 = Sonntag … 7 = Samstag), wenn eines der Wörter einer ist.
+fn weekday(tokens: &[&str]) -> Option<u8> {
+    tokens.iter().find_map(|t| match *t {
+        "sonntag" => Some(1),
+        "montag" => Some(2),
+        "dienstag" => Some(3),
+        "mittwoch" => Some(4),
+        "donnerstag" => Some(5),
+        "freitag" => Some(6),
+        "samstag" | "sonnabend" => Some(7),
+        _ => None,
+    })
+}
+
+const TLDS: &[&str] = &[
+    "de", "com", "org", "net", "eu", "at", "ch", "io", "info", "app", "dev", "tv", "uk", "fr",
+    "it", "nl", "es", "us", "co", "me", "ai",
+];
+
+/// „öffne URL www golem de in Firefox“ -> (Adresse, Browser-Name). Nur mit gültiger Endung.
+fn open_url(tokens: &[&str]) -> Option<(String, Option<String>)> {
+    if !tokens.first().is_some_and(|t| OPEN_VERBS.contains(t)) {
+        return None;
+    }
+    let rest = &tokens[1..];
+    // Browser: alles nach dem letzten „in“ / „im“.
+    let split = rest.iter().rposition(|t| matches!(*t, "in" | "im" | "mit" | "ueber"));
+    let (address, app) = match split {
+        Some(i) => {
+            let name: Vec<&str> =
+                rest[i + 1..].iter().copied().filter(|t| !FILLERS.contains(t)).collect();
+            let app = (!name.is_empty() && name != ["browser"]).then(|| name.join(" "));
+            (&rest[..i], app)
+        }
+        None => (rest, None),
+    };
+    let parts: Vec<&str> = address
+        .iter()
+        .copied()
+        .filter(|t| {
+            !FILLERS.contains(t)
+                && !matches!(*t, "url" | "adresse" | "webseite" | "website" | "seite" | "punkt" | "internetseite")
+        })
+        .collect();
+    if parts.len() < 2 || !TLDS.contains(parts.last()?) {
+        return None;
+    }
+    if !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        return None;
+    }
+    Some((format!("https://{}", parts.join(".")), app))
+}
+
+/// „5 Min“, „1 Std 30 Min“, „30 Sek“.
+fn duration_text(seconds: u32) -> String {
+    let (h, m, s) = (seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    let mut parts = Vec::new();
+    if h > 0 {
+        parts.push(format!("{h} Std"));
+    }
+    if m > 0 {
+        parts.push(format!("{m} Min"));
+    }
+    if s > 0 || parts.is_empty() {
+        parts.push(format!("{s} Sek"));
+    }
+    parts.join(" ")
+}
+
+/// Ergebnis von [`parse_commands`]: die erkannten Befehle und die Satzteile ohne Treffer.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Parsed {
+    pub commands: Vec<Command>,
+    pub unknown: Vec<String>,
+}
+
+/// Wie ein erkannter Satz behandelt wird.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// Normaler Diktat-Text: einfügen.
+    Dictation,
+    /// Diese Befehle ausführen.
+    Commands(Vec<Command>),
+    /// Befehlsmodus, aber nichts Verständliches: „bitte wiederholen“.
+    NotUnderstood(String),
+}
+
+/// Einstellungen für [`route`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RouteConfig {
+    pub commands_enabled: bool,
+    pub keyword_enabled: bool,
+    /// Gültige Schlüsselwörter (ein oder mehrere Wörter), z. B. „Computer“.
+    pub keywords: Vec<String>,
+    /// Bezeichnungen schaltbarer Geräte (Lichter). „Flur an“ gilt per Schlüsselwort nur
+    /// als Befehl, wenn es dazu ein Gerät gibt.
+    pub devices: Vec<String>,
+}
+
+/// Entfernt ein Schlüsselwort am Satzanfang und liefert den Rest. `None`, wenn der Satz
+/// nicht damit beginnt. Satzzeichen und Groß-/Kleinschreibung zählen nicht, ähnliche
+/// Schreibweisen reichen.
+pub fn strip_keyword(text: &str, keywords: &[String]) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for keyword in keywords {
+        let key = normalize(keyword);
+        let n = key.split_whitespace().count();
+        if n == 0 || words.len() < n {
+            continue;
+        }
+        let head = normalize(&words[..n].join(" "));
+        if similarity(&head.replace(' ', ""), &key.replace(' ', "")) >= KEYWORD_SIMILARITY {
+            return Some(words[n..].join(" "));
+        }
+    }
+    None
+}
+
+/// Zerlegt einen Satz (ohne Schlüsselwort) an „und“ / „dann“ in einzelne Befehle.
+pub fn parse_commands(text: &str) -> Parsed {
+    let normalized = normalize(text);
+    let mut parsed = Parsed::default();
+    let mut segment: Vec<&str> = Vec::new();
+    let mut flush = |segment: &mut Vec<&str>, parsed: &mut Parsed| {
+        if segment.is_empty() {
+            return;
+        }
+        match parse_segment(segment) {
+            Some(command) => parsed.commands.push(command),
+            None => parsed.unknown.push(segment.join(" ")),
+        }
+        segment.clear();
+    };
+    for token in normalized.split_whitespace() {
+        if matches!(token, "und" | "dann" | "danach" | "anschliessend") {
+            flush(&mut segment, &mut parsed);
+        } else {
+            segment.push(token);
+        }
+    }
+    flush(&mut segment, &mut parsed);
+    parsed
+}
+
+/// Wählt aus `labels` (Namen installierter Apps) den, der dem gesprochenen Namen am
+/// ähnlichsten ist. Liefert den Index.
+pub fn best_app_match(spoken: &str, labels: &[String]) -> Option<usize> {
+    let spoken = normalize(spoken).replace(' ', "");
+    if spoken.chars().count() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (index, label) in labels.iter().enumerate() {
+        let label = normalize(label).replace(' ', "");
+        if label.is_empty() {
+            continue;
+        }
+        let score = if label == spoken {
+            1.0
+        } else if (label.chars().count() >= 4 && spoken.contains(&label))
+            || (spoken.chars().count() >= 4 && label.contains(&spoken))
+        {
+            0.9
+        } else {
+            similarity(&spoken, &label)
+        };
+        if score >= APP_SIMILARITY && best.is_none_or(|(_, b)| score > b) {
+            best = Some((index, score));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+/// Entscheidet, was mit einem erkannten Satz geschieht.
+/// `forced`: Befehlsmodus (langer Druck), das Schlüsselwort ist dann nicht nötig.
+pub fn route(text: &str, forced: bool, cfg: &RouteConfig) -> Route {
+    if !cfg.commands_enabled {
+        return Route::Dictation;
+    }
+    if forced {
+        let body = strip_keyword(text, &cfg.keywords).unwrap_or_else(|| text.to_string());
+        return match all_known(&body) {
+            Some(commands) => Route::Commands(commands),
+            None => Route::NotUnderstood(text.to_string()),
+        };
+    }
+    if !cfg.keyword_enabled {
+        return Route::Dictation;
+    }
+    match strip_keyword(text, &cfg.keywords).and_then(|rest| all_known(&rest)) {
+        Some(commands) if lights_known(&commands, &cfg.devices) => Route::Commands(commands),
+        _ => Route::Dictation,
+    }
+}
+
+const GENERIC_SUFFIXES: &[&str] = &["beleuchtung", "lichtschalter", "licht", "lampe", "leuchte"];
+const GENERIC_WORDS: &[&str] = &[
+    "licht", "lichter", "lampe", "lampen", "leuchte", "beleuchtung", "schalter", "lichtschalter",
+    "das", "die", "den", "dem", "der", "im", "in", "am", "an", "alle", "alles",
+];
+
+/// Suchwörter eines Namens: ohne Füllwörter, „Kellerlicht“ -> „keller“.
+fn device_keys(text: &str) -> Vec<String> {
+    let normalized = normalize(text);
+    // „e g“ -> „eg“ und die Kürzel für Stockwerke ausschreiben.
+    let mut words: Vec<String> = Vec::new();
+    for word in normalized.split_whitespace() {
+        let joined = match (words.last().map(String::as_str), word) {
+            (Some("e"), "g") => Some("eg"),
+            (Some("o"), "g") => Some("og"),
+            (Some("u"), "g") => Some("ug"),
+            _ => None,
+        };
+        match joined {
+            Some(j) => *words.last_mut().unwrap_or(&mut String::new()) = j.to_string(),
+            None => words.push(word.to_string()),
+        }
+    }
+    words
+        .iter()
+        .map(|w| match w.as_str() {
+            "eg" => "erdgeschoss",
+            "og" => "obergeschoss",
+            "ug" => "untergeschoss",
+            other => other,
+        })
+        .filter(|t| !GENERIC_WORDS.contains(t))
+        .map(|t| {
+            GENERIC_SUFFIXES
+                .iter()
+                .find(|s| t.len() > s.len() && t.ends_with(*s))
+                .map_or(t, |s| &t[..t.len() - s.len()])
+                .to_string()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn same_word(a: &str, b: &str) -> bool {
+    a == b
+        || similarity(a, b) >= 0.8
+        || (a.len().min(b.len()) >= 4 && (a.starts_with(b) || b.starts_with(a)))
+}
+
+/// Welche Geräte (Indizes in `labels`) meint die gesprochene Bezeichnung? Ein Gerät passt,
+/// wenn jedes Suchwort zu einem Wort seiner Bezeichnung passt. „Kellerlicht“ trifft also
+/// alle Geräte mit „Keller“, „alle Lichter“ alle. Ohne Suchwort: keines.
+pub fn match_devices(target: &str, labels: &[String]) -> Vec<usize> {
+    let words = normalize(target);
+    if words.split_whitespace().any(|w| w == "alle" || w == "alles") {
+        return (0..labels.len()).collect();
+    }
+    let wanted = device_keys(target);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    // Pro Gerät: wie viele Suchwörter passen?
+    let hits: Vec<usize> = labels
+        .iter()
+        .map(|label| {
+            let have = device_keys(label);
+            wanted.iter().filter(|w| have.iter().any(|h| same_word(w, h))).count()
+        })
+        .collect();
+    let full: Vec<usize> =
+        (0..labels.len()).filter(|&i| hits[i] == wanted.len()).collect();
+    if !full.is_empty() {
+        return full;
+    }
+    // Nichts passt ganz (z. B. ein Wort wurde falsch erkannt): die besten Treffer nehmen,
+    // wenn mindestens die Hälfte der Wörter stimmt.
+    let best = hits.iter().copied().max().unwrap_or(0);
+    if wanted.len() <= 3 && best >= 1 && best * 2 >= wanted.len() {
+        return (0..labels.len()).filter(|&i| hits[i] == best).collect();
+    }
+    Vec::new()
+}
+
+/// Passt jeder Licht-Befehl zu mindestens einem Gerät?
+fn lights_known(commands: &[Command], devices: &[String]) -> bool {
+    commands.iter().all(|c| match c {
+        Command::Light { target, .. } => !match_devices(target, devices).is_empty(),
+        _ => true,
+    })
+}
+
+/// Alle Befehle, wenn der ganze Satz verstanden wurde (mindestens einer, kein Rest).
+fn all_known(text: &str) -> Option<Vec<Command>> {
+    let parsed = parse_commands(text);
+    (parsed.unknown.is_empty() && !parsed.commands.is_empty()).then_some(parsed.commands)
+}
+
+const KEYWORD_SIMILARITY: f32 = 0.75;
+const APP_SIMILARITY: f32 = 0.72;
+
+/// Kleinschreibung, Umlaute als ae/oe/ue/ss, Satzzeichen weg. Uhrzeiten wie „7:30“
+/// werden zu „7 uhr 30“.
+fn normalize(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let between_digits = i > 0
+            && chars[i - 1].is_ascii_digit()
+            && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit());
+        if (c == ':' || c == '.') && between_digits {
+            out.push_str(" uhr ");
+        } else if c.is_alphanumeric() {
+            for lower in c.to_lowercase() {
+                match lower {
+                    'ä' => out.push_str("ae"),
+                    'ö' => out.push_str("oe"),
+                    'ü' => out.push_str("ue"),
+                    'ß' => out.push_str("ss"),
+                    other => out.push(other),
+                }
+            }
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 1,0 = gleich, 0,0 = nichts gemeinsam (Levenshtein, auf die Länge normiert).
+fn similarity(a: &str, b: &str) -> f32 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut current = vec![i];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            current.push((previous[j] + 1).min(current[j - 1] + 1).min(previous[j - 1] + cost));
+        }
+        previous = current;
+    }
+    1.0 - previous[b.len()] as f32 / longest as f32
+}
+
+fn has(tokens: &[&str], words: &[&str]) -> bool {
+    tokens.iter().any(|t| words.contains(t))
+}
+
+fn has_prefix(tokens: &[&str], prefix: &str) -> bool {
+    tokens.iter().any(|t| t.starts_with(prefix))
+}
+
+const ON: &[&str] = &["an", "ein", "einschalten", "anschalten", "anmachen", "aktivieren", "einmachen"];
+const OFF: &[&str] = &["aus", "ausschalten", "ausmachen", "abschalten", "deaktivieren"];
+
+/// Ein Satzteil (normalisierte Wörter) als Befehl, oder `None`.
+fn parse_segment(tokens: &[&str]) -> Option<Command> {
+    let joined = tokens.join("");
+
+    if has(tokens, &["taschenlampe", "taschenlampen"]) {
+        let on = has(tokens, ON);
+        let off = has(tokens, OFF);
+        return Some(Command::Torch(match (on, off) {
+            (true, false) => Switch::On,
+            (false, true) => Switch::Off,
+            _ => Switch::Toggle,
+        }));
+    }
+    let device = has(tokens, &["handy", "telefon", "smartphone", "geraet"]);
+    if (device
+        && has(
+            tokens,
+            &["aus", "ausschalten", "abschalten", "herunterfahren", "runterfahren", "neu", "neustarten", "neustart", "reboot"],
+        ))
+        || has(tokens, &["ausschaltmenue", "neustart", "herunterfahren", "runterfahren"])
+    {
+        return Some(Command::PowerMenu);
+    }
+    let delete = tokens.iter().any(|t| {
+        t.starts_with("loesch") || t.starts_with("entfern")
+    }) || has(tokens, &["beenden", "beende", "abbrechen", "breche"]);
+    let stop = delete
+        || has(
+            tokens,
+            &[
+                "stoppen", "stoppe", "stopp", "stop", "pausieren", "pausiere", "pause",
+                "anhalten", "halte", "aus", "ausschalten", "ausmachen", "abschalten",
+            ],
+        );
+    if has(tokens, &["timer"]) {
+        if has(tokens, &["fortsetzen", "fortsetze", "weiter", "weiterlaufen", "fortfahren"]) {
+            return Some(Command::TimerResume);
+        }
+        if delete && has(tokens, &["alle", "alles"]) {
+            return Some(Command::TimerDeleteAll);
+        }
+        if stop {
+            return Some(Command::TimerStop { delete });
+        }
+        return timer_seconds(tokens).map(|seconds| Command::Timer { seconds });
+    }
+    if has(tokens, &["wecker"]) {
+        if has(tokens, &["wann", "naechste", "naechsten", "naechster", "klingelt"]) {
+            return Some(Command::NextAlarm);
+        }
+        if has(tokens, &["zeig", "zeige", "anzeigen", "liste", "welche", "alle", "oeffne"]) {
+            return Some(Command::ShowAlarms);
+        }
+        if stop {
+            return Some(Command::AlarmStop { delete });
+        }
+        let day = weekday(tokens);
+        return alarm_time(tokens).map(|(hour, minute)| match day {
+            Some(weekday) => Command::AlarmDay { hour, minute, weekday },
+            None => Command::Alarm { hour, minute },
+        });
+    }
+    if let Some((url, app)) = open_url(tokens) {
+        return Some(Command::OpenUrl { url, app });
+    }
+    if let Some(name) = close_app_name(tokens) {
+        return Some(Command::CloseApp(name));
+    }
+    if has(tokens, &["screenshot", "bildschirmfoto", "bildschirmfotos"]) {
+        return Some(Command::Screenshot);
+    }
+    if has_prefix(tokens, "sperr") && has(tokens, &["bildschirm", "display"]) {
+        return Some(Command::LockScreen);
+    }
+    if joined.contains("wlan") || joined.contains("wifi") {
+        return Some(Command::OpenSettings(SettingsPage::Wifi));
+    }
+    if joined.contains("bluetooth") {
+        return Some(Command::OpenSettings(SettingsPage::Bluetooth));
+    }
+    if has(tokens, &["einstellungen", "einstellung"]) {
+        return Some(Command::OpenSettings(SettingsPage::General));
+    }
+    if has(tokens, &["lauter"])
+        || (has(tokens, &["lautstaerke"]) && has(tokens, &["erhoehen", "hoeher", "hoch", "rauf", "laut"]))
+    {
+        return Some(Command::VolumeUp);
+    }
+    if has(tokens, &["leiser"])
+        || (has(tokens, &["lautstaerke"])
+            && has(tokens, &["runter", "senken", "niedriger", "verringern", "reduzieren", "leise"]))
+    {
+        return Some(Command::VolumeDown);
+    }
+    let media_word = has(tokens, &["musik", "lied", "titel", "song", "wiedergabe"]);
+    if has(tokens, &["naechstes", "naechster", "naechste", "ueberspringen", "skip"]) {
+        return Some(Command::MusicNext);
+    }
+    if has(tokens, &["voriges", "voriger", "vorheriges", "vorheriger", "vorherige", "vorige"])
+        || (has(tokens, &["zurueck"]) && media_word)
+    {
+        return Some(Command::MusicPrevious);
+    }
+    if has(tokens, &["pause", "pausiere", "pausieren", "stopp", "stop", "stoppe", "anhalten"]) {
+        return Some(Command::MusicPause);
+    }
+    if has(tokens, &["spiele", "spielen", "abspielen", "play", "fortsetzen", "weiterspielen"]) {
+        return Some(Command::MusicPlay);
+    }
+    if media_word {
+        return Some(if has(tokens, OFF) { Command::MusicPause } else { Command::MusicPlay });
+    }
+    if has(tokens, &["startseite", "startbildschirm", "home", "homescreen", "hauptbildschirm"]) {
+        return Some(Command::Home);
+    }
+    if has(tokens, &["zurueck"]) && tokens.len() <= 3 {
+        return Some(Command::Back);
+    }
+    if let Some(light) = light_command(tokens) {
+        return Some(light);
+    }
+    open_app_name(tokens).map(Command::OpenApp)
+}
+
+/// „Kellerlicht aus“, „schalte Flur an“: ein Ein-/Aus-Wort plus eine Bezeichnung.
+fn light_command(tokens: &[&str]) -> Option<Command> {
+    const NOISE: &[&str] = &[
+        "schalte", "schalt", "schalten", "mach", "mache", "machen", "bitte", "mal", "das", "die",
+        "den", "dem", "im", "in", "am", "der", "des",
+    ];
+    // Das Ein-/Aus-Wort steht am Ende („Flur an“); „ein“ mitten im Satz ist ein Artikel.
+    let last = tokens.last()?;
+    let on = ON.contains(last);
+    if !on && !OFF.contains(last) {
+        return None;
+    }
+    let target: Vec<&str> = tokens[..tokens.len() - 1]
+        .iter()
+        .copied()
+        .filter(|t| !NOISE.contains(t))
+        .collect();
+    (!target.is_empty()).then(|| Command::Light { target: target.join(" "), on })
+}
+
+const OPEN_VERBS: &[&str] = &["oeffne", "oeffnen", "oeffnet", "starte", "starten", "start", "launch", "open"];
+const FILLERS: &[&str] = &["die", "den", "das", "dem", "app", "anwendung", "applikation", "programm", "bitte", "mal"];
+
+/// „App schließen“ -> `Some(None)`, „Aimp schließen“ -> `Some(Some("aimp"))`, sonst `None`.
+fn close_app_name(tokens: &[&str]) -> Option<Option<String>> {
+    const CLOSE: &[&str] = &["schliessen", "schliesse", "schliess", "beende", "beenden", "schliesst"];
+    if !tokens.iter().any(|t| CLOSE.contains(t)) {
+        return None;
+    }
+    let name: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|t| !CLOSE.contains(t) && !FILLERS.contains(t))
+        .collect();
+    Some((!name.is_empty()).then(|| name.join(" ")))
+}
+
+/// „öffne die App Aimp“ oder „Aimp öffnen“ -> „aimp“.
+fn open_app_name(tokens: &[&str]) -> Option<String> {
+    let rest: &[&str] = if tokens.first().is_some_and(|t| OPEN_VERBS.contains(t)) {
+        &tokens[1..]
+    } else if tokens.len() > 1 && tokens.last().is_some_and(|t| OPEN_VERBS.contains(t)) {
+        &tokens[..tokens.len() - 1]
+    } else {
+        return None;
+    };
+    let name: Vec<&str> = rest
+        .iter()
+        .copied()
+        .skip_while(|t| FILLERS.contains(t))
+        .collect();
+    (!name.is_empty()).then(|| name.join(" "))
+}
+
+/// Zahl aus Ziffern oder deutschem Zahlwort (0 bis 99, auch „fünfundzwanzig“).
+fn parse_number(token: &str) -> Option<u32> {
+    if let Ok(n) = token.parse::<u32>() {
+        return Some(n);
+    }
+    let unit = |w: &str| -> Option<u32> {
+        Some(match w {
+            "null" => 0,
+            "ein" | "eine" | "einen" | "einem" | "einer" | "eins" => 1,
+            "zwei" | "zwo" => 2,
+            "drei" => 3,
+            "vier" => 4,
+            "fuenf" => 5,
+            "sechs" => 6,
+            "sieben" => 7,
+            "acht" => 8,
+            "neun" => 9,
+            "zehn" => 10,
+            "elf" => 11,
+            "zwoelf" => 12,
+            "dreizehn" => 13,
+            "vierzehn" => 14,
+            "fuenfzehn" => 15,
+            "sechzehn" => 16,
+            "siebzehn" => 17,
+            "achtzehn" => 18,
+            "neunzehn" => 19,
+            "zwanzig" => 20,
+            "dreissig" => 30,
+            "vierzig" => 40,
+            "fuenfzig" => 50,
+            "sechzig" => 60,
+            "siebzig" => 70,
+            "achtzig" => 80,
+            "neunzig" => 90,
+            _ => return None,
+        })
+    };
+    if let Some(n) = unit(token) {
+        return Some(n);
+    }
+    let (ones, tens) = token.split_once("und")?;
+    match (unit(ones)?, unit(tens)?) {
+        (o @ 1..=9, t @ (20 | 30 | 40 | 50 | 60 | 70 | 80 | 90)) => Some(o + t),
+        _ => None,
+    }
+}
+
+fn timer_seconds(tokens: &[&str]) -> Option<u32> {
+    let mut total = 0u32;
+    let mut i = 0;
+    while i < tokens.len() {
+        let token = tokens[i];
+        if token == "viertelstunde" {
+            total += 900;
+        } else if matches!(token, "halbe" | "halben") && tokens.get(i + 1).is_some_and(|t| t.starts_with("stunde")) {
+            total += 1800;
+            i += 1;
+        } else if let (Some(n), Some(unit)) = (parse_number(token), tokens.get(i + 1)) {
+            let factor = if unit.starts_with("sekunde") {
+                1
+            } else if unit.starts_with("minute") {
+                60
+            } else if unit.starts_with("stunde") {
+                3600
+            } else {
+                0
+            };
+            if factor > 0 {
+                total += n * factor;
+                i += 1;
+            }
+        }
+        i += 1;
+    }
+    (total > 0).then_some(total)
+}
+
+fn alarm_time(tokens: &[&str]) -> Option<(u8, u8)> {
+    for (i, token) in tokens.iter().enumerate() {
+        if *token == "halb" {
+            let hour = parse_number(tokens.get(i + 1)?)?;
+            if (1..=24).contains(&hour) {
+                return Some((((hour + 23) % 24) as u8, 30));
+            }
+        }
+        if let Some(hour) = parse_number(token) {
+            if tokens.get(i + 1) == Some(&"uhr") {
+                let minute = tokens.get(i + 2).and_then(|t| parse_number(t)).unwrap_or(0);
+                if hour < 24 && minute < 60 {
+                    return Some((hour as u8, minute as u8));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Command::*;
+
+    fn cmds(text: &str) -> Vec<Command> {
+        parse_commands(text).commands
+    }
+
+    fn kw(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    fn cfg() -> RouteConfig {
+        RouteConfig {
+            commands_enabled: true,
+            keyword_enabled: true,
+            keywords: kw(&["Computer"]),
+            devices: Vec::new(),
+        }
+    }
+
+    // ---- Schlüsselwort ----
+
+    #[test]
+    fn keyword_is_removed_with_punctuation_and_case_ignored() {
+        let k = kw(&["Computer"]);
+        assert_eq!(strip_keyword("Computer, öffne Aimp", &k).as_deref(), Some("öffne Aimp"));
+        assert_eq!(strip_keyword("computer: Taschenlampe an", &k).as_deref(), Some("Taschenlampe an"));
+        assert_eq!(strip_keyword("COMPUTER öffne Chrome", &k).as_deref(), Some("öffne Chrome"));
+    }
+
+    #[test]
+    fn keyword_must_be_the_first_word() {
+        let k = kw(&["Computer"]);
+        assert_eq!(strip_keyword("Ich brauche einen Computer", &k), None);
+        assert_eq!(strip_keyword("Hallo Computer öffne Chrome", &k), None);
+    }
+
+    #[test]
+    fn keyword_tolerates_small_misspellings() {
+        let k = kw(&["Computer"]);
+        assert!(strip_keyword("Kompjuter öffne Chrome", &k).is_some());
+        assert!(strip_keyword("Computa öffne Chrome", &k).is_some());
+        assert!(strip_keyword("Kommode öffne Chrome", &k).is_none());
+    }
+
+    #[test]
+    fn keyword_can_have_several_words_and_alternatives() {
+        let k = kw(&["Hey Murmel", "Computer"]);
+        assert_eq!(strip_keyword("Hey Murmel, Taschenlampe an", &k).as_deref(), Some("Taschenlampe an"));
+        assert_eq!(strip_keyword("Computer Taschenlampe an", &k).as_deref(), Some("Taschenlampe an"));
+    }
+
+    #[test]
+    fn keyword_alone_leaves_an_empty_rest() {
+        assert_eq!(strip_keyword("Computer", &kw(&["Computer"])).as_deref(), Some(""));
+    }
+
+    // ---- einzelne Befehle ----
+
+    #[test]
+    fn open_app() {
+        assert_eq!(cmds("öffne Aimp"), vec![OpenApp("aimp".into())]);
+        assert_eq!(cmds("Starte die App Blue Mail"), vec![OpenApp("blue mail".into())]);
+        assert_eq!(cmds("Öffne App Aimp"), vec![OpenApp("aimp".into())]);
+    }
+
+    #[test]
+    fn home_and_back() {
+        assert_eq!(cmds("zur Startseite"), vec![Home]);
+        assert_eq!(cmds("Startbildschirm"), vec![Home]);
+        assert_eq!(cmds("zurück"), vec![Back]);
+        assert_eq!(cmds("zurück zur Startseite"), vec![Home]);
+    }
+
+    #[test]
+    fn lock_and_screenshot() {
+        assert_eq!(cmds("Bildschirm sperren"), vec![LockScreen]);
+        assert_eq!(cmds("mach einen Screenshot"), vec![Screenshot]);
+    }
+
+    #[test]
+    fn torch() {
+        assert_eq!(cmds("Taschenlampe an"), vec![Torch(Switch::On)]);
+        assert_eq!(cmds("Schalte die Taschenlampe ein"), vec![Torch(Switch::On)]);
+        assert_eq!(cmds("Taschenlampe aus"), vec![Torch(Switch::Off)]);
+        assert_eq!(cmds("Taschenlampe ausschalten"), vec![Torch(Switch::Off)]);
+        assert_eq!(cmds("Taschenlampe"), vec![Torch(Switch::Toggle)]);
+    }
+
+    #[test]
+    fn music() {
+        assert_eq!(cmds("spiele Musik"), vec![MusicPlay]);
+        assert_eq!(cmds("Musik abspielen"), vec![MusicPlay]);
+        assert_eq!(cmds("Pause"), vec![MusicPause]);
+        assert_eq!(cmds("Musik stopp"), vec![MusicPause]);
+        assert_eq!(cmds("nächstes Lied"), vec![MusicNext]);
+        assert_eq!(cmds("vorheriges Lied"), vec![MusicPrevious]);
+        assert_eq!(cmds("Lied zurück"), vec![MusicPrevious]);
+    }
+
+    #[test]
+    fn volume() {
+        assert_eq!(cmds("lauter"), vec![VolumeUp]);
+        assert_eq!(cmds("Lautstärke erhöhen"), vec![VolumeUp]);
+        assert_eq!(cmds("leiser"), vec![VolumeDown]);
+        assert_eq!(cmds("Lautstärke runter"), vec![VolumeDown]);
+    }
+
+    #[test]
+    fn timer_with_words_and_digits() {
+        assert_eq!(cmds("Timer auf fünf Minuten"), vec![Timer { seconds: 300 }]);
+        assert_eq!(cmds("stelle einen Timer auf 10 Minuten"), vec![Timer { seconds: 600 }]);
+        assert_eq!(cmds("Timer 30 Sekunden"), vec![Timer { seconds: 30 }]);
+        assert_eq!(cmds("Timer eine Stunde"), vec![Timer { seconds: 3600 }]);
+        assert_eq!(cmds("Timer fünfundzwanzig Minuten"), vec![Timer { seconds: 1500 }]);
+    }
+
+    #[test]
+    fn alarm() {
+        assert_eq!(cmds("Wecker auf sieben Uhr dreißig"), vec![Alarm { hour: 7, minute: 30 }]);
+        assert_eq!(cmds("Wecker auf 7:30"), vec![Alarm { hour: 7, minute: 30 }]);
+        assert_eq!(cmds("Wecker auf 6 Uhr"), vec![Alarm { hour: 6, minute: 0 }]);
+        assert_eq!(cmds("Wecker auf halb acht"), vec![Alarm { hour: 7, minute: 30 }]);
+    }
+
+    #[test]
+    fn timer_without_a_number_is_unknown() {
+        let p = parse_commands("Timer");
+        assert!(p.commands.is_empty());
+        assert_eq!(p.unknown.len(), 1);
+    }
+
+    #[test]
+    fn power_menu_but_not_for_the_torch() {
+        assert_eq!(cmds("Handy ausschalten"), vec![PowerMenu]);
+        assert_eq!(cmds("Handy neu starten"), vec![PowerMenu]);
+        assert_eq!(cmds("Telefon herunterfahren"), vec![PowerMenu]);
+        assert_eq!(cmds("Taschenlampe ausschalten"), vec![Torch(Switch::Off)]);
+    }
+
+    #[test]
+    fn settings_pages() {
+        assert_eq!(cmds("Einstellungen öffnen"), vec![OpenSettings(SettingsPage::General)]);
+        assert_eq!(cmds("öffne die Einstellungen"), vec![OpenSettings(SettingsPage::General)]);
+        assert_eq!(cmds("WLAN Einstellungen"), vec![OpenSettings(SettingsPage::Wifi)]);
+        assert_eq!(cmds("WLAN ausschalten"), vec![OpenSettings(SettingsPage::Wifi)]);
+        assert_eq!(cmds("Bluetooth an"), vec![OpenSettings(SettingsPage::Bluetooth)]);
+    }
+
+    #[test]
+    fn power_menu_with_schalte_aus() {
+        assert_eq!(cmds("Schalte Handy aus"), vec![PowerMenu]);
+        assert_eq!(cmds("schalte das Smartphone aus"), vec![PowerMenu]);
+        assert_eq!(cmds("Schalte die Taschenlampe aus"), vec![Torch(Switch::Off)]);
+    }
+
+    #[test]
+    fn close_app_with_and_without_name() {
+        assert_eq!(cmds("App schließen"), vec![CloseApp(None)]);
+        assert_eq!(cmds("schließe die App"), vec![CloseApp(None)]);
+        assert_eq!(cmds("Aimp schließen"), vec![CloseApp(Some("aimp".into()))]);
+        assert_eq!(cmds("schließe die App Aimp"), vec![CloseApp(Some("aimp".into()))]);
+    }
+
+    #[test]
+    fn stop_and_delete_timers_and_alarms() {
+        assert_eq!(cmds("Timer stoppen"), vec![TimerStop { delete: false }]);
+        assert_eq!(cmds("Timer beenden"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("Timer löschen"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("lösche den Timer"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("Wecker ausschalten"), vec![AlarmStop { delete: false }]);
+        assert_eq!(cmds("Wecker aus"), vec![AlarmStop { delete: false }]);
+        assert_eq!(cmds("Wecker löschen"), vec![AlarmStop { delete: true }]);
+        assert_eq!(cmds("Wecker auf 6 Uhr"), vec![Alarm { hour: 6, minute: 0 }]);
+    }
+
+    #[test]
+    fn timer_pause_resume_and_delete_all() {
+        assert_eq!(cmds("Timer pausieren"), vec![TimerStop { delete: false }]);
+        assert_eq!(cmds("pausiere den Timer"), vec![TimerStop { delete: false }]);
+        assert_eq!(cmds("Timer fortsetzen"), vec![TimerResume]);
+        assert_eq!(cmds("Timer weiter"), vec![TimerResume]);
+        assert_eq!(cmds("alle Timer löschen"), vec![TimerDeleteAll]);
+        assert_eq!(cmds("lösche alle Timer"), vec![TimerDeleteAll]);
+        assert_eq!(cmds("Timer abbrechen"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("Timer beenden"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("Timer stoppen"), vec![TimerStop { delete: false }]);
+    }
+
+    #[test]
+    fn next_alarm_and_alarm_list() {
+        assert_eq!(cmds("Wann klingelt der nächste Wecker"), vec![NextAlarm]);
+        assert_eq!(cmds("Wann ist der nächste Wecker"), vec![NextAlarm]);
+        assert_eq!(cmds("Welche Wecker habe ich"), vec![ShowAlarms]);
+        assert_eq!(cmds("zeige meine Wecker"), vec![ShowAlarms]);
+    }
+
+    #[test]
+    fn alarm_with_weekday() {
+        assert_eq!(
+            cmds("Wecker am Mittwoch um sieben Uhr"),
+            vec![AlarmDay { hour: 7, minute: 0, weekday: 4 }]
+        );
+        assert_eq!(
+            cmds("Wecker auf Montag 6 Uhr 15"),
+            vec![AlarmDay { hour: 6, minute: 15, weekday: 2 }]
+        );
+        assert_eq!(
+            cmds("Wecker am Sonntag um 9:30"),
+            vec![AlarmDay { hour: 9, minute: 30, weekday: 1 }]
+        );
+    }
+
+    #[test]
+    fn open_url_with_and_without_browser() {
+        assert_eq!(
+            cmds("öffne URL www.golem.de in Firefox"),
+            vec![OpenUrl { url: "https://www.golem.de".into(), app: Some("firefox".into()) }]
+        );
+        assert_eq!(
+            cmds("öffne golem punkt de"),
+            vec![OpenUrl { url: "https://golem.de".into(), app: None }]
+        );
+        assert_eq!(
+            cmds("öffne die Webseite heise.de im Browser"),
+            vec![OpenUrl { url: "https://heise.de".into(), app: None }]
+        );
+        assert_eq!(cmds("öffne Aimp"), vec![OpenApp("aimp".into())]);
+    }
+
+    // ---- Lichter ----
+
+    fn lights() -> Vec<String> {
+        kw(&[
+            "EG Flur",
+            "Keller vorn",
+            "Wohnzimmer Lampe",
+            "Lichtschalter Keller hinten links Vorrat",
+            "Gartenbeleuchtung",
+        ])
+    }
+
+    #[test]
+    fn light_commands_are_parsed() {
+        assert_eq!(cmds("schalte Kellerlicht aus"), vec![Light { target: "kellerlicht".into(), on: false }]);
+        assert_eq!(cmds("Wohnzimmer Lampe an"), vec![Light { target: "wohnzimmer lampe".into(), on: true }]);
+        assert_eq!(cmds("mach das Licht im Flur an"), vec![Light { target: "licht flur".into(), on: true }]);
+        assert_eq!(cmds("Taschenlampe an"), vec![Torch(Switch::On)]);
+        assert_eq!(
+            cmds("Flur an und Keller aus"),
+            vec![Light { target: "flur".into(), on: true }, Light { target: "keller".into(), on: false }]
+        );
+    }
+
+    #[test]
+    fn device_matching_by_words() {
+        let l = lights();
+        assert_eq!(match_devices("kellerlicht", &l), vec![1, 3]);
+        assert_eq!(match_devices("keller hinten links", &l), vec![3]);
+        assert_eq!(match_devices("licht flur", &l), vec![0]);
+        assert_eq!(match_devices("wohnzimmer lampe", &l), vec![2]);
+        assert_eq!(match_devices("wohnzimmerlampe", &l), vec![2]);
+        assert_eq!(match_devices("gartenlicht", &l), vec![4]);
+        assert_eq!(match_devices("alle lichter", &l), vec![0, 1, 2, 3, 4]);
+        assert!(match_devices("licht", &l).is_empty());
+        assert!(match_devices("wand", &l).is_empty());
+        assert!(match_devices("", &l).is_empty());
+    }
+
+    #[test]
+    fn floor_abbreviations_match_either_way() {
+        let long = kw(&["Erdgeschoss Flur", "Keller vorn"]);
+        let short = kw(&["EG Flur", "Keller vorn"]);
+        for label in [&long, &short] {
+            assert_eq!(match_devices("eg flur", label), vec![0]);
+            assert_eq!(match_devices("e g flur", label), vec![0]);
+            assert_eq!(match_devices("erdgeschoss flur", label), vec![0]);
+        }
+    }
+
+    #[test]
+    fn partial_match_is_used_when_nothing_matches_fully() {
+        let l = lights();
+        // „Flur“ stimmt, „unten“ gibt es nicht: nur das eine passende Licht.
+        assert_eq!(match_devices("flur unten", &l), vec![0]);
+        assert!(match_devices("wand tisch", &l).is_empty());
+    }
+
+    #[test]
+    fn route_light_needs_a_matching_device_unless_forced() {
+        let mut c = cfg();
+        c.devices = lights();
+        assert!(matches!(route("Computer Flur an", false, &c), Route::Commands(_)));
+        assert_eq!(route("Computer an der Wand", false, &c), Route::Dictation);
+        assert!(matches!(route("Wand an", true, &c), Route::Commands(_)));
+    }
+
+    // ---- Verkettung ----
+
+    #[test]
+    fn chains_with_und_and_dann() {
+        assert_eq!(cmds("öffne Aimp und spiele Musik"), vec![OpenApp("aimp".into()), MusicPlay]);
+        assert_eq!(cmds("Taschenlampe an dann Taschenlampe aus"), vec![Torch(Switch::On), Torch(Switch::Off)]);
+        assert_eq!(cmds("lauter und dann nächstes Lied"), vec![VolumeUp, MusicNext]);
+    }
+
+    #[test]
+    fn compound_number_words_are_not_split_at_und() {
+        assert_eq!(cmds("Timer fünfundzwanzig Minuten und Taschenlampe an"),
+            vec![Timer { seconds: 1500 }, Torch(Switch::On)]);
+    }
+
+    #[test]
+    fn unknown_parts_are_reported() {
+        let p = parse_commands("öffne Aimp und tanze Samba");
+        assert_eq!(p.commands, vec![OpenApp("aimp".into())]);
+        assert_eq!(p.unknown, vec!["tanze samba".to_string()]);
+    }
+
+    // ---- App-Namen ----
+
+    #[test]
+    fn app_name_matching_is_fuzzy() {
+        let apps = kw(&["Chrome", "BlueMail", "AIMP", "Kamera"]);
+        assert_eq!(best_app_match("aimp", &apps), Some(2));
+        assert_eq!(best_app_match("blue mail", &apps), Some(1));
+        assert_eq!(best_app_match("chrom", &apps), Some(0));
+        assert_eq!(best_app_match("kamera", &apps), Some(3));
+    }
+
+    #[test]
+    fn app_name_without_a_good_match_is_none() {
+        let apps = kw(&["Chrome", "BlueMail", "AIMP"]);
+        assert_eq!(best_app_match("rechner", &apps), None);
+        assert_eq!(best_app_match("", &apps), None);
+    }
+
+    // ---- Beschriftung ----
+
+    #[test]
+    fn describe_names_each_command() {
+        assert_eq!(Home.describe(None), "Startseite");
+        assert_eq!(Torch(Switch::On).describe(None), "Taschenlampe an");
+        assert_eq!(Torch(Switch::Off).describe(None), "Taschenlampe aus");
+        assert_eq!(MusicNext.describe(None), "Nächstes Lied");
+        assert_eq!(OpenSettings(SettingsPage::Wifi).describe(None), "WLAN-Einstellungen");
+        assert_eq!(PowerMenu.describe(None), "Ausschaltmenü");
+    }
+
+    #[test]
+    fn describe_open_app_prefers_the_real_label() {
+        assert_eq!(OpenApp("aimp".into()).describe(Some("AIMP")), "Öffne AIMP");
+        assert_eq!(OpenApp("aimp".into()).describe(None), "Öffne aimp");
+    }
+
+    #[test]
+    fn describe_timer_and_alarm() {
+        assert_eq!(Timer { seconds: 30 }.describe(None), "Timer 30 Sek");
+        assert_eq!(Timer { seconds: 300 }.describe(None), "Timer 5 Min");
+        assert_eq!(Timer { seconds: 3600 }.describe(None), "Timer 1 Std");
+        assert_eq!(Timer { seconds: 5400 }.describe(None), "Timer 1 Std 30 Min");
+        assert_eq!(Alarm { hour: 7, minute: 5 }.describe(None), "Wecker 07:05");
+    }
+
+    // ---- Weiche ----
+
+    #[test]
+    fn route_is_dictation_when_commands_are_off() {
+        let mut c = cfg();
+        c.commands_enabled = false;
+        assert_eq!(route("Computer öffne Aimp", false, &c), Route::Dictation);
+        assert_eq!(route("öffne Aimp", true, &c), Route::Dictation);
+    }
+
+    #[test]
+    fn route_runs_commands_after_the_keyword() {
+        assert_eq!(route("Computer, Taschenlampe an", false, &cfg()), Route::Commands(vec![Torch(Switch::On)]));
+    }
+
+    #[test]
+    fn route_keeps_ordinary_text_as_dictation() {
+        assert_eq!(route("Heute ist ein schöner Tag", false, &cfg()), Route::Dictation);
+    }
+
+    #[test]
+    fn route_keeps_dictation_that_starts_with_the_keyword() {
+        assert_eq!(route("Computer sind nützlich", false, &cfg()), Route::Dictation);
+        assert_eq!(route("Computer öffne Aimp und tanze Samba", false, &cfg()), Route::Dictation);
+    }
+
+    #[test]
+    fn route_ignores_the_keyword_when_that_trigger_is_off() {
+        let mut c = cfg();
+        c.keyword_enabled = false;
+        assert_eq!(route("Computer Taschenlampe an", false, &c), Route::Dictation);
+    }
+
+    #[test]
+    fn route_forced_needs_no_keyword() {
+        assert_eq!(route("Taschenlampe an", true, &cfg()), Route::Commands(vec![Torch(Switch::On)]));
+        assert_eq!(route("Computer Taschenlampe an", true, &cfg()), Route::Commands(vec![Torch(Switch::On)]));
+    }
+
+    #[test]
+    fn route_forced_without_a_command_asks_to_repeat() {
+        assert_eq!(route("Heute ist ein schöner Tag", true, &cfg()), Route::NotUnderstood("Heute ist ein schöner Tag".into()));
+        assert_eq!(route("", true, &cfg()), Route::NotUnderstood(String::new()));
+    }
+
+    #[test]
+    fn route_forced_is_strict_about_unknown_parts() {
+        assert!(matches!(route("öffne Aimp und tanze Samba", true, &cfg()), Route::NotUnderstood(_)));
+    }
+}

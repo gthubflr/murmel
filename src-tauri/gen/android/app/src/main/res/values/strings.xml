@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">"Murmel"</string>
+    <string name="main_activity_title">"Murmel"</string>
+    <string name="accessibility_description">"Murmel fügt den diktierten Text in das Eingabefeld ein, das gerade den Fokus hat. Es werden keine Inhalte gelesen oder gesendet."</string>
+</resources>

@@ -1,0 +1,7 @@
+[package]
+name = "murmel-logic"
+version = "0.1.0"
+edition = "2021"
+description = "Reine Logik von Murmel ohne Tauri/Android-Abhängigkeiten, auf dem Host testbar."
+
+[dependencies]

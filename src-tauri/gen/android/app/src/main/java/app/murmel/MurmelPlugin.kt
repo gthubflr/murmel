@@ -1,0 +1,365 @@
+package app.murmel
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import android.text.TextUtils
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+
+@InvokeArg
+class TextArgs {
+  lateinit var text: String
+  var method: String? = null
+}
+
+@InvokeArg
+class StateArgs {
+  lateinit var state: String
+}
+
+@InvokeArg
+class KindArgs {
+  lateinit var kind: String
+}
+
+@InvokeArg
+class PkgArgs {
+  lateinit var pkg: String
+}
+
+@InvokeArg
+class ModeArgs {
+  lateinit var mode: String
+}
+
+@InvokeArg
+class ActionArgs {
+  lateinit var action: String
+}
+
+@InvokeArg
+class DirectionArgs {
+  lateinit var direction: String
+}
+
+@InvokeArg
+class SecondsArgs {
+  var seconds: Int = 0
+}
+
+@InvokeArg
+class TimeArgs {
+  var hour: Int = 0
+  var minute: Int = 0
+  var weekday: Int = 0
+}
+
+@InvokeArg
+class ShellyDev {
+  var id: String = ""
+  var password: String = ""
+}
+
+@InvokeArg
+class ShellyArgs {
+  var devices: Array<ShellyDev> = arrayOf()
+  var on: Boolean = false
+}
+
+@InvokeArg
+class UrlArgs {
+  lateinit var url: String
+  var pkg: String = ""
+}
+
+@InvokeArg
+class ClockArgs {
+  lateinit var what: String
+  var delete: Boolean = false
+}
+
+@InvokeArg
+class PageArgs {
+  lateinit var page: String
+}
+
+@InvokeArg
+class ConfigArgs {
+  var longpress: Boolean = false
+  var clockApp: String = ""
+}
+
+@InvokeArg
+class FeedbackArgs {
+  lateinit var kind: String
+  lateinit var text: String
+  lateinit var mode: String
+  var vibrate: Boolean = false
+  var rate: Float = 1f
+  var pitch: Float = 1f
+}
+
+/**
+ * Brücke zwischen Murmels Rust-Kern und Android: Berechtigungen, schwebender
+ * Knopf (Vordergrunddienst) und Einfügen per Bedienungshilfe. Wird von Rust
+ * über `run_mobile_plugin` aufgerufen.
+ */
+@TauriPlugin
+class MurmelPlugin(private val activity: Activity) : Plugin(activity) {
+
+  /** Gibt Rust den Android-Kontext (für das Mikrofon). Siehe android_bridge.rs. */
+  private external fun nativeInit(context: Activity)
+
+  override fun load(webView: WebView) {
+    super.load(webView)
+    nativeInit(activity)
+  }
+
+  private fun granted(permission: String) =
+    ContextCompat.checkSelfPermission(activity, permission) == PackageManager.PERMISSION_GRANTED
+
+  private fun accessibilityEnabled(): Boolean {
+    val enabled = Settings.Secure.getString(
+      activity.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    val me = "${activity.packageName}/${PasteAccessibilityService::class.java.name}"
+    val splitter = TextUtils.SimpleStringSplitter(':')
+    splitter.setString(enabled)
+    while (splitter.hasNext()) {
+      if (splitter.next().equals(me, ignoreCase = true)) return true
+    }
+    return false
+  }
+
+  @Command
+  fun status(invoke: Invoke) {
+    val power = activity.getSystemService(Activity.POWER_SERVICE) as PowerManager
+    val ret = JSObject()
+    ret.put("microphone", granted(Manifest.permission.RECORD_AUDIO))
+    ret.put("notifications", granted(Manifest.permission.POST_NOTIFICATIONS))
+    ret.put("overlay", Settings.canDrawOverlays(activity))
+    ret.put("accessibility", accessibilityEnabled() && PasteAccessibilityService.instance != null)
+    ret.put("battery", power.isIgnoringBatteryOptimizations(activity.packageName))
+    ret.put("running", OverlayService.isRunning())
+    ret.put("last_insert", PasteAccessibilityService.lastDetail)
+    invoke.resolve(ret)
+  }
+
+  /** Öffnet den passenden Dialog bzw. die passende Einstellungsseite. */
+  @Command
+  fun request(invoke: Invoke) {
+    val kind = invoke.parseArgs(KindArgs::class.java).kind
+    val pkg = Uri.parse("package:${activity.packageName}")
+    when (kind) {
+      "microphone" ->
+        ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+      "notifications" ->
+        ActivityCompat.requestPermissions(
+          activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2
+        )
+      "overlay" ->
+        activity.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkg))
+      "accessibility" ->
+        activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+      "battery" ->
+        activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkg))
+      else -> {
+        invoke.reject("Unbekannte Berechtigung: $kind")
+        return
+      }
+    }
+    invoke.resolve()
+  }
+
+  @Command
+  fun startOverlay(invoke: Invoke) {
+    if (!granted(Manifest.permission.RECORD_AUDIO)) {
+      invoke.reject("Mikrofon-Berechtigung fehlt")
+      return
+    }
+    if (!Settings.canDrawOverlays(activity)) {
+      invoke.reject("Berechtigung \"Über anderen Apps anzeigen\" fehlt")
+      return
+    }
+    ContextCompat.startForegroundService(activity, Intent(activity, OverlayService::class.java))
+    invoke.resolve()
+  }
+
+  @Command
+  fun stopOverlay(invoke: Invoke) {
+    activity.stopService(Intent(activity, OverlayService::class.java))
+    invoke.resolve()
+  }
+
+  @Command
+  fun setState(invoke: Invoke) {
+    OverlayService.setState(invoke.parseArgs(StateArgs::class.java).state)
+    invoke.resolve()
+  }
+
+  // ---- Sprachbefehle ----
+
+  private val appContext get() = activity.applicationContext
+
+  @Command
+  fun configure(invoke: Invoke) {
+    val args = invoke.parseArgs(ConfigArgs::class.java)
+    OverlayService.commandsLongPress = args.longpress
+    CommandActions.clockPackage = args.clockApp
+    invoke.resolve()
+  }
+
+  @Command
+  fun clockApps(invoke: Invoke) {
+    val apps = JSArray()
+    for ((label, pkg) in CommandActions.clockApps(appContext)) {
+      apps.put(JSObject().put("label", label).put("pkg", pkg))
+    }
+    invoke.resolve(JSObject().put("apps", apps))
+  }
+
+  /** War die letzte Aufnahme ein Befehl (langer Druck)? Setzt den Merker zurück. */
+  @Command
+  fun takeCommandFlag(invoke: Invoke) {
+    invoke.resolve(JSObject().put("value", OverlayService.takeCommandFlag()))
+  }
+
+  @Command
+  fun listApps(invoke: Invoke) {
+    val apps = JSArray()
+    for ((label, pkg) in CommandActions.listApps(appContext)) {
+      apps.put(JSObject().put("label", label).put("pkg", pkg))
+    }
+    invoke.resolve(JSObject().put("apps", apps))
+  }
+
+  @Command
+  fun launchApp(invoke: Invoke) {
+    invoke.resolve(CommandActions.launch(appContext, invoke.parseArgs(PkgArgs::class.java).pkg))
+  }
+
+  @Command
+  fun torch(invoke: Invoke) {
+    invoke.resolve(CommandActions.torch(appContext, invoke.parseArgs(ModeArgs::class.java).mode))
+  }
+
+  @Command
+  fun media(invoke: Invoke) {
+    invoke.resolve(CommandActions.media(appContext, invoke.parseArgs(ActionArgs::class.java).action))
+  }
+
+  @Command
+  fun volume(invoke: Invoke) {
+    invoke.resolve(
+      CommandActions.volume(appContext, invoke.parseArgs(DirectionArgs::class.java).direction)
+    )
+  }
+
+  @Command
+  fun global(invoke: Invoke) {
+    invoke.resolve(CommandActions.global(invoke.parseArgs(ActionArgs::class.java).action))
+  }
+
+  @Command
+  fun timer(invoke: Invoke) {
+    invoke.resolve(CommandActions.timer(appContext, invoke.parseArgs(SecondsArgs::class.java).seconds))
+  }
+
+  @Command
+  fun alarm(invoke: Invoke) {
+    val args = invoke.parseArgs(TimeArgs::class.java)
+    invoke.resolve(CommandActions.alarm(appContext, args.hour, args.minute, args.weekday))
+  }
+
+  @Command
+  fun shelly(invoke: Invoke) {
+    val args = invoke.parseArgs(ShellyArgs::class.java)
+    // Netzwerk darf nicht auf dem Hauptthread laufen.
+    Thread {
+      val failed = ShellyControl.set(appContext, args.devices.map { Pair(it.id, it.password) }, args.on)
+      val list = JSArray()
+      failed.forEach { list.put(it) }
+      invoke.resolve(JSObject().put("failed", list))
+    }.start()
+  }
+
+  @Command
+  fun nextAlarm(invoke: Invoke) {
+    invoke.resolve(CommandActions.nextAlarm(appContext))
+  }
+
+  @Command
+  fun showAlarms(invoke: Invoke) {
+    invoke.resolve(CommandActions.showAlarms(appContext))
+  }
+
+  @Command
+  fun openUrl(invoke: Invoke) {
+    val args = invoke.parseArgs(UrlArgs::class.java)
+    invoke.resolve(CommandActions.openUrl(appContext, args.url, args.pkg))
+  }
+
+  @Command
+  fun openSettings(invoke: Invoke) {
+    invoke.resolve(CommandActions.settings(appContext, invoke.parseArgs(PageArgs::class.java).page))
+  }
+
+  @Command
+  fun foregroundApp(invoke: Invoke) {
+    invoke.resolve(JSObject().put("pkg", CommandActions.foreground()))
+  }
+
+  /** Timer löschen/pausieren/fortsetzen durch Bedienen der Uhr-App (dauert ein paar Sekunden). */
+  @Command
+  fun clockTimer(invoke: Invoke) {
+    val action = invoke.parseArgs(ActionArgs::class.java).action
+    Thread { invoke.resolve(ClockAutomation.timer(appContext, action)) }.start()
+  }
+
+  @Command
+  fun stopClock(invoke: Invoke) {
+    val args = invoke.parseArgs(ClockArgs::class.java)
+    invoke.resolve(CommandActions.stopClock(appContext, args.what, args.delete))
+  }
+
+  @Command
+  fun feedback(invoke: Invoke) {
+    val args = invoke.parseArgs(FeedbackArgs::class.java)
+    Feedback.show(appContext, args.kind, args.text, args.mode, args.vibrate, args.rate, args.pitch)
+    invoke.resolve()
+  }
+
+  @Command
+  fun insertText(invoke: Invoke) {
+    val args = invoke.parseArgs(TextArgs::class.java)
+    val result = PasteAccessibilityService.insert(args.text, args.method)
+    if (result != PasteAccessibilityService.INSERTED) {
+      // Kurze Meldung, warum der Text nur in der Zwischenablage liegt.
+      val reason = PasteAccessibilityService.lastDetail
+      Handler(Looper.getMainLooper()).post {
+        Toast.makeText(
+          activity.applicationContext,
+          "Murmel: $reason. Text liegt in der Zwischenablage.",
+          Toast.LENGTH_LONG
+        ).show()
+      }
+    }
+    invoke.resolve(JSObject().put("result", result))
+  }
+}
