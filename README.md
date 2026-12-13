@@ -23,6 +23,9 @@ Dies ist ein privates Hobbyprojekt, ohne Garantie. Es wird nicht über den Play 
 - Die vollständige Liste steht in [BEFEHLE.md](BEFEHLE.md) und in der App unter „Info“ (mit Filter).
 - Rückmeldung als Blase am Knopf, wahlweise mit Quittungstönen (selbst erzeugt), Sprachausgabe der Android-Systemstimme und Vibration.
 
+**Sicherung**
+- Alle Einstellungen von Murmel (auch Lichter mit Passwörtern) und das gewählte Modell lassen sich in einer mit Passwort verschlüsselten Datei speichern und wieder laden (AES-256-GCM, Schlüssel per PBKDF2). Es gibt keine Wiederherstellung bei vergessenem Passwort. Die Modelldateien sind nicht enthalten.
+
 ## Voraussetzungen
 
 - Android 15 oder neuer, 64-Bit-ARM (arm64-v8a).

@@ -44,6 +44,7 @@ mod tray;
 mod tray;
 mod tray_i18n;
 mod utils;
+mod backup;
 mod voice_commands;
 pub mod webkit_renderer;
 
@@ -805,6 +806,8 @@ pub fn run(cli_args: CliArgs) {
             android_bridge::android_overlay,
             android_bridge::android_feedback_test,
             android_bridge::android_clock_apps,
+            backup::export_backup,
+            backup::import_backup,
             android_selftest::selftest_transcribe,
             android_selftest::speed_test,
             trigger_update_check,

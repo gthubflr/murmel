@@ -143,6 +143,14 @@ pub struct ActResult {
     pub ok: bool,
     #[serde(default)]
     pub message: Option<String>,
+    /// Nutzdaten als Text (z. B. entschlüsselte Sicherung).
+    #[serde(default)]
+    pub json: Option<String>,
+}
+
+/// Wie [`act`], liefert aber das ganze Ergebnis (mit Meldung und Nutzdaten).
+pub fn act_raw(app: &AppHandle, command: &str, payload: serde_json::Value) -> Result<ActResult, String> {
+    call(app, command, payload)
 }
 
 /// Eine installierte, startbare App.

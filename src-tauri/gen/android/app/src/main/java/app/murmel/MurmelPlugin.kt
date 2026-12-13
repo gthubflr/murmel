@@ -71,6 +71,12 @@ class TimeArgs {
 }
 
 @InvokeArg
+class BackupArgs {
+  var json: String = ""
+  var password: String = ""
+}
+
+@InvokeArg
 class ShellyDev {
   var id: String = ""
   var password: String = ""
@@ -323,6 +329,76 @@ class MurmelPlugin(private val activity: Activity) : Plugin(activity) {
   @Command
   fun foregroundApp(invoke: Invoke) {
     invoke.resolve(JSObject().put("pkg", CommandActions.foreground()))
+  }
+
+  // ---- Sicherung der Einstellungen (verschlüsselte Datei) ----
+
+  private fun backupResult(ok: Boolean, message: String? = null, json: String? = null): JSObject {
+    val result = JSObject().put("ok", ok)
+    if (message != null) result.put("message", message)
+    if (json != null) result.put("json", json)
+    return result
+  }
+
+  /** Öffnet den Android-Dateidialog „Speichern unter“ und schreibt die verschlüsselte Sicherung. */
+  @Command
+  fun backupExport(invoke: Invoke) {
+    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("application/octet-stream")
+      .putExtra(Intent.EXTRA_TITLE, "murmel-einstellungen.murmelbackup")
+    startActivityForResult(invoke, intent, "backupExportDone")
+  }
+
+  @app.tauri.annotation.ActivityCallback
+  fun backupExportDone(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri == null) {
+      invoke.resolve(backupResult(false, "Abgebrochen"))
+      return
+    }
+    val args = invoke.parseArgs(BackupArgs::class.java)
+    Thread {
+      try {
+        val bytes = SettingsBackup.encrypt(args.json.toByteArray(), args.password)
+        activity.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
+        invoke.resolve(backupResult(true))
+      } catch (e: Exception) {
+        invoke.resolve(backupResult(false, "Speichern fehlgeschlagen"))
+      }
+    }.start()
+  }
+
+  /** Öffnet den Android-Dateidialog, liest die Sicherung und entschlüsselt sie. */
+  @Command
+  fun backupImport(invoke: Invoke) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("*/*")
+    startActivityForResult(invoke, intent, "backupImportDone")
+  }
+
+  @app.tauri.annotation.ActivityCallback
+  fun backupImportDone(invoke: Invoke, result: androidx.activity.result.ActivityResult) {
+    val uri = result.data?.data
+    if (result.resultCode != Activity.RESULT_OK || uri == null) {
+      invoke.resolve(backupResult(false, "Abgebrochen"))
+      return
+    }
+    val args = invoke.parseArgs(BackupArgs::class.java)
+    Thread {
+      try {
+        val data = activity.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+        val plain = SettingsBackup.decrypt(data, args.password)
+        if (plain == null) {
+          invoke.resolve(backupResult(false, "Falsches Passwort oder keine Murmel-Sicherung"))
+        } else {
+          invoke.resolve(backupResult(true, json = String(plain)))
+        }
+      } catch (e: Exception) {
+        invoke.resolve(backupResult(false, "Datei lässt sich nicht lesen"))
+      }
+    }.start()
   }
 
   /** Timer löschen/pausieren/fortsetzen durch Bedienen der Uhr-App (dauert ein paar Sekunden). */

@@ -52,6 +52,16 @@ export const S = {
   silenceHint:
     "Kurze Werte sind schnell, schneiden aber Denkpausen ab. Mit 2 bis 3 Sekunden fährt man meist gut.",
   seconds: "s",
+  backupTitle: "Sicherung",
+  backupHint:
+    "Speichert alle Einstellungen von Murmel (Aufnahme, Sprachbefehle, Lichter mit Passwörtern, Uhr-App) und das gewählte Modell in einer verschlüsselten Datei. Die Modelldatei selbst ist nicht enthalten. Ohne das Passwort lässt sich die Datei nicht öffnen und es gibt keine Wiederherstellung.",
+  backupPassword: "Passwort für die Sicherung",
+  backupPasswordAgain: "Passwort wiederholen (nur beim Speichern)",
+  backupExport: "Einstellungen speichern …",
+  backupImport: "Einstellungen laden …",
+  backupMismatch: "Die beiden Passwörter sind verschieden",
+  backupSaved: "Sicherung gespeichert",
+  backupLoaded: "Einstellungen übernommen",
   clockTitle: "Uhr-App für Timer und Wecker",
   clockHint:
     "Timer und Wecker müssen in derselben Uhr-App gestellt und gelöscht werden. Wähle hier die App, die du benutzt, dann fragt Android nicht mehr.",

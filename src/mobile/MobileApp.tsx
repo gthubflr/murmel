@@ -355,6 +355,50 @@ function SettingsTab() {
       .catch((e) => setError(String(e)));
   }, []);
 
+  const [backupPw, setBackupPw] = useState("");
+  const [backupPw2, setBackupPw2] = useState("");
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupMsg, setBackupMsg] = useState<{ ok: boolean; text: string } | null>(
+    null,
+  );
+
+  const exportBackup = async () => {
+    if (backupPw !== backupPw2) {
+      setBackupMsg({ ok: false, text: S.backupMismatch });
+      return;
+    }
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      await invoke("export_backup", { password: backupPw });
+      setBackupMsg({ ok: true, text: S.backupSaved });
+    } catch (e) {
+      setBackupMsg({ ok: false, text: String(e) });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const importBackup = async () => {
+    setBackupBusy(true);
+    setBackupMsg(null);
+    try {
+      const result = await invoke<{ settings: MurmelSettings; note: string | null }>(
+        "import_backup",
+        { password: backupPw },
+      );
+      setSettings(result.settings);
+      setBackupMsg({
+        ok: true,
+        text: result.note ? `${S.backupLoaded}. ${result.note}` : S.backupLoaded,
+      });
+    } catch (e) {
+      setBackupMsg({ ok: false, text: String(e) });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const [clockApps, setClockApps] = useState<[string, string][]>([]);
   useEffect(() => {
     invoke<[string, string][]>("android_clock_apps")
@@ -678,6 +722,45 @@ function SettingsTab() {
           ))}
         </div>
       )}
+      <div className="m-card">
+        <h3>{S.backupTitle}</h3>
+        <p className="m-note">{S.backupHint}</p>
+        <input
+          className="m-search"
+          type="password"
+          placeholder={S.backupPassword}
+          aria-label={S.backupPassword}
+          value={backupPw}
+          onChange={(e) => setBackupPw(e.target.value)}
+        />
+        <input
+          className="m-search"
+          type="password"
+          placeholder={S.backupPasswordAgain}
+          aria-label={S.backupPasswordAgain}
+          value={backupPw2}
+          onChange={(e) => setBackupPw2(e.target.value)}
+        />
+        <button
+          className="m-btn ghost"
+          disabled={backupBusy}
+          onClick={() => void exportBackup()}
+        >
+          {S.backupExport}
+        </button>
+        <button
+          className="m-btn ghost"
+          disabled={backupBusy}
+          onClick={() => void importBackup()}
+        >
+          {S.backupImport}
+        </button>
+        {backupMsg && (
+          <div className={`m-result${backupMsg.ok ? "" : " bad"}`}>
+            {backupMsg.text}
+          </div>
+        )}
+      </div>
       {error && <div className="m-result bad">{error}</div>}
     </>
   );
