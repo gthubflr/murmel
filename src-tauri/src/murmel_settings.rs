@@ -27,6 +27,31 @@ pub enum FeedbackMode {
     Voice,
 }
 
+/// Eine schaltbare Kasa-Steckdose (HS100/HS110): Bezeichnung, MAC-Adresse, optional feste IP.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct KasaDevice {
+    /// Bezeichnung, wie man sie spricht: „Stehlampe“.
+    pub name: String,
+    /// MAC-Adresse, z. B. `50:C7:BF:01:02:03` (Trennzeichen und Groß-/Kleinschreibung egal).
+    pub mac: String,
+    /// Feste IP-Adresse. Leer: Murmel sucht das Gerät über die MAC-Adresse im Heimnetz.
+    pub ip: String,
+}
+
+/// Was bei einem abgelaufenen Timer oder Wecker zu hören ist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum RingSound {
+    /// Dreifacher Piepton.
+    #[default]
+    Beep,
+    /// Sprachausgabe: „Timer abgelaufen“ bzw. die Weckzeit.
+    Voice,
+    /// Eigene Tondatei (wav, mp3, flac, ogg).
+    File,
+}
+
 /// Ein schaltbares Licht (Shelly der neuen Generation, Ausgang 0).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
@@ -45,6 +70,15 @@ impl Default for ShellyDevice {
     }
 }
 
+/// Eine eigene Verknüpfung für „öffne …“: Sprechname und Ziel (.lnk, .exe, Ordner, Adresse).
+/// Android ignoriert dieses Feld.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct LinkEntry {
+    pub name: String,
+    pub target: String,
+}
+
 /// Anfangs keine Lichter; sie werden in den Einstellungen eingetragen.
 fn default_shellys() -> Vec<ShellyDevice> {
     Vec::new()
@@ -53,10 +87,19 @@ fn default_shellys() -> Vec<ShellyDevice> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct MurmelSettings {
+    /// Eigene Verknüpfungen (Windows): „öffne Arbeit“ startet das Ziel.
+    pub links: Vec<LinkEntry>,
+    /// Eigene Tastenkürzel (Windows): `name` wie gesprochen, `target` z. B. „Strg+E“.
+    pub key_links: Vec<LinkEntry>,
     /// Uhr-App für Timer und Wecker (Paketname); leer = Android entscheidet bzw. fragt.
     pub clock_app: String,
     /// Lichter, die per Sprachbefehl geschaltet werden.
     pub shellys: Vec<ShellyDevice>,
+    /// Kasa-Steckdosen, die per Sprachbefehl geschaltet werden (wie Lichter).
+    pub kasas: Vec<KasaDevice>,
+    /// Autorisierungswort für Steckdosen (z. B. „Ebene 10 Autorisation“). Es muss im selben Satz
+    /// wie der Schaltbefehl vorkommen. Leer: Steckdosen lassen sich nicht schalten.
+    pub kasa_auth: String,
     /// Aufnahme endet automatisch nach Stille (statt durch erneutes Tippen).
     pub auto_stop: bool,
     /// So viele Sekunden Stille nach dem Sprechen beenden die Aufnahme.
@@ -77,13 +120,27 @@ pub struct MurmelSettings {
     pub speech_rate: f32,
     /// Tonhöhe der Sprachausgabe (0,5 bis 2).
     pub speech_pitch: f32,
+    /// Gewählte Stimme der Sprachausgabe (Windows, Anzeigename); leer = deutsche weibliche Stimme.
+    pub speech_voice: String,
+    /// Ton bei abgelaufenem Timer oder Wecker (Windows).
+    pub ring_sound: RingSound,
+    /// Eigene Tondatei für `RingSound::File`.
+    pub ring_file: String,
+    /// Wie oft der Ton gespielt wird, bevor das Klingeln von selbst endet (1 bis 20).
+    pub ring_repeats: u32,
+    /// Pause zwischen zwei Tönen in Sekunden (1 bis 30).
+    pub ring_gap_secs: u32,
 }
 
 impl Default for MurmelSettings {
     fn default() -> Self {
         Self {
+            links: Vec::new(),
+            key_links: Vec::new(),
             clock_app: String::new(),
             shellys: default_shellys(),
+            kasas: Vec::new(),
+            kasa_auth: String::new(),
             auto_stop: false,
             silence_secs: 2.0,
             commands_enabled: false,
@@ -94,6 +151,11 @@ impl Default for MurmelSettings {
             vibrate: false,
             speech_rate: 1.0,
             speech_pitch: 1.0,
+            speech_voice: String::new(),
+            ring_sound: RingSound::Beep,
+            ring_file: String::new(),
+            ring_repeats: 3,
+            ring_gap_secs: 4,
         }
     }
 }
@@ -110,13 +172,39 @@ impl MurmelSettings {
         };
         self.silence_secs = fix(self.silence_secs, MIN_SILENCE_SECS, MAX_SILENCE_SECS, defaults.silence_secs);
         self.speech_rate = fix(self.speech_rate, MIN_SPEECH, MAX_SPEECH, defaults.speech_rate);
+        self.ring_file = self.ring_file.trim().chars().take(500).collect();
+        self.ring_repeats = self.ring_repeats.clamp(1, 20);
+        self.ring_gap_secs = self.ring_gap_secs.clamp(1, 30);
+        self.speech_voice = self.speech_voice.trim().chars().take(100).collect();
         self.speech_pitch = fix(self.speech_pitch, MIN_SPEECH, MAX_SPEECH, defaults.speech_pitch);
         for device in &mut self.shellys {
             device.id = device.id.trim().to_string();
             device.name = device.name.trim().to_string();
         }
+        for device in &mut self.kasas {
+            device.name = device.name.trim().to_string();
+            device.mac = device.mac.trim().to_string();
+            device.ip = device.ip.trim().to_string();
+        }
+        self.kasas.retain(|d| !d.name.is_empty() && !d.mac.is_empty());
+        self.kasas.truncate(40);
+        self.kasa_auth = self.kasa_auth.trim().chars().take(100).collect();
         self.shellys.retain(|d| !d.id.is_empty() && !d.name.is_empty());
         self.shellys.truncate(40);
+        for link in &mut self.links {
+            link.name = link.name.trim().to_string();
+            link.target = link.target.trim().to_string();
+        }
+        self.links.retain(|l| !l.name.is_empty() && !l.target.is_empty());
+        for link in &mut self.key_links {
+            link.name = link.name.trim().to_string();
+            link.target = link.target.trim().to_string();
+        }
+        // Ob die Kombination lesbar ist, zeigt die Oberfläche; beim Senden werden unlesbare und
+        // gesperrte (Alt+F4) abgelehnt.
+        self.key_links.retain(|l| !l.name.is_empty() && !l.target.is_empty());
+        self.key_links.truncate(100);
+        self.links.truncate(100);
         let keyword: String = self.keyword.trim().chars().take(30).collect();
         self.keyword = if keyword.is_empty() {
             DEFAULT_KEYWORD.to_string()
@@ -137,6 +225,13 @@ impl MurmelSettings {
 }
 
 static CURRENT: Lazy<RwLock<MurmelSettings>> = Lazy::new(|| RwLock::new(MurmelSettings::default()));
+
+/// Ersetzt die aktuellen Einstellungen nur im Speicher (Selbsttest), ohne zu speichern.
+pub fn override_current(settings: MurmelSettings) {
+    if let Ok(mut current) = CURRENT.write() {
+        *current = settings;
+    }
+}
 
 /// Aktuelle Einstellungen (für die Aufnahme).
 pub fn current() -> MurmelSettings {
@@ -163,6 +258,20 @@ pub fn load(app: &AppHandle) {
 pub fn push_to_android(app: &AppHandle) {
     let s = current();
     crate::android_bridge::configure(app, s.commands_enabled && s.cmd_longpress, &s.clock_app);
+}
+
+/// Die installierten Stimmen der Sprachausgabe (Anzeigenamen, deutsche zuerst). Nur Windows.
+#[tauri::command]
+#[specta::specta]
+pub fn list_speech_voices() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        crate::win::speech::voice_names()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
 }
 
 #[tauri::command]

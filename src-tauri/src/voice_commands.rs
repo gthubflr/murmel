@@ -1,17 +1,88 @@
-//! Sprachbefehle ausführen: den erkannten Satz auswerten, die Befehle nacheinander über
-//! die Kotlin-Bausteine ausführen und das Ergebnis zurückmelden. Die Entscheidung, was ein
-//! Befehl ist, trifft `murmel-logic` (auf dem Host getestet).
+//! Sprachbefehle ausführen: den erkannten Satz auswerten, die Befehle nacheinander über die
+//! Bausteine des jeweiligen Systems ausführen und das Ergebnis zurückmelden. Die Entscheidung,
+//! was ein Befehl ist, trifft `murmel-logic` (auf dem Host getestet). Was ein Befehl auf dem
+//! System bewirkt, steht im [`CommandBackend`] (Android: Kotlin-Brücke, Windows: Win32).
 
-use crate::android_bridge as bridge;
 use crate::murmel_settings::{self, FeedbackMode, MurmelSettings};
-use murmel_logic::{best_app_match, match_devices, route, Command, Route, RouteConfig, SettingsPage, Switch};
-use serde_json::json;
+use murmel_logic::{route, Command, CommandMode, Route, RouteConfig};
 use std::time::Duration;
 use tauri::AppHandle;
+
+/// Merker „die laufende Aufnahme ist ein Befehl“ (Tastenkürzel Befehlsmodus).
+static COMMAND_MODE: CommandMode = CommandMode::new();
+
+/// Setzt den Merker beim Start einer Aufnahme (`false` für normales Diktat).
+pub fn set_command_mode(on: bool) {
+    COMMAND_MODE.set(on);
+}
+
+/// Liest den Merker und setzt ihn zurück.
+pub fn take_command_mode() -> bool {
+    COMMAND_MODE.take()
+}
+
+/// Das Befehls-Tastenkürzel wurde gedrückt, die Befehle sind aber aus: kurze rote Meldung.
+pub fn notify_commands_disabled(app: &AppHandle) {
+    let settings = murmel_settings::current();
+    send_feedback(app, &settings, "fail", "Sprachbefehle sind ausgeschaltet");
+}
 
 /// Wartezeit nach „App öffnen“, bevor der nächste Befehl kommt (die App muss erst da sein).
 const AFTER_OPEN_APP: Duration = Duration::from_millis(2200);
 const BETWEEN_COMMANDS: Duration = Duration::from_millis(350);
+
+/// Was die Befehle auf dem jeweiligen System bewirken.
+pub trait CommandBackend: Sync {
+    /// Führt einen Befehl aus. `Ok(Beschriftung)` (leer = nichts getan) oder `Err(Grund)`.
+    fn execute(
+        &self,
+        app: &AppHandle,
+        settings: &MurmelSettings,
+        command: &Command,
+    ) -> Result<String, String>;
+
+    /// War die Aufnahme im Befehlsmodus gestartet (langer Druck bzw. Tastenkürzel)? Setzt den
+    /// Merker zurück.
+    fn take_command_flag(&self, app: &AppHandle) -> bool;
+
+    /// Rückmeldung zeigen. `kind`: `ok`, `info`, `repeat`, `fail`.
+    fn send_feedback(&self, app: &AppHandle, settings: &MurmelSettings, kind: &str, text: &str);
+}
+
+/// Für Systeme ohne Befehle (z. B. macOS, Linux): nichts geht, die Befehle bleiben aus.
+#[cfg(not(any(target_os = "android", windows)))]
+struct NoBackend;
+
+#[cfg(not(any(target_os = "android", windows)))]
+impl CommandBackend for NoBackend {
+    fn execute(&self, _: &AppHandle, _: &MurmelSettings, _: &Command) -> Result<String, String> {
+        Err("Sprachbefehle gibt es auf diesem System nicht".to_string())
+    }
+    fn take_command_flag(&self, _: &AppHandle) -> bool {
+        false
+    }
+    fn send_feedback(&self, _: &AppHandle, _: &MurmelSettings, _: &str, _: &str) {}
+}
+
+/// Das Backend dieses Systems.
+pub fn backend() -> &'static dyn CommandBackend {
+    #[cfg(target_os = "android")]
+    {
+        static BACKEND: crate::backend_android::AndroidBackend =
+            crate::backend_android::AndroidBackend;
+        &BACKEND
+    }
+    #[cfg(windows)]
+    {
+        static BACKEND: crate::win::backend::WindowsBackend = crate::win::backend::WindowsBackend;
+        &BACKEND
+    }
+    #[cfg(not(any(target_os = "android", windows)))]
+    {
+        static BACKEND: NoBackend = NoBackend;
+        &BACKEND
+    }
+}
 
 pub fn mode_str(mode: FeedbackMode) -> &'static str {
     match mode {
@@ -28,7 +99,7 @@ pub fn handle_text(app: &AppHandle, text: &str) -> bool {
     if !settings.commands_enabled {
         return false;
     }
-    let forced = settings.cmd_longpress && bridge::take_command_flag(app);
+    let forced = settings.cmd_longpress && backend().take_command_flag(app);
     handle_with(app, text, forced, settings)
 }
 
@@ -44,7 +115,13 @@ fn handle_with(app: &AppHandle, text: &str, forced: bool, settings: MurmelSettin
         commands_enabled: true,
         keyword_enabled: settings.cmd_keyword,
         keywords: settings.keywords(),
-        devices: settings.shellys.iter().map(|d| d.name.clone()).collect(),
+        devices: settings
+            .shellys
+            .iter()
+            .map(|d| d.name.clone())
+            .chain(settings.kasas.iter().map(|d| d.name.clone()))
+            .collect(),
+        auth_phrase: (!settings.kasa_auth.trim().is_empty()).then(|| settings.kasa_auth.clone()),
     };
     match route(text, forced, &cfg) {
         Route::Dictation => false,
@@ -59,23 +136,15 @@ fn handle_with(app: &AppHandle, text: &str, forced: bool, settings: MurmelSettin
     }
 }
 
-fn send_feedback(app: &AppHandle, s: &MurmelSettings, kind: &str, text: &str) {
-    bridge::feedback(
-        app,
-        kind,
-        text,
-        mode_str(s.feedback),
-        s.vibrate,
-        s.speech_rate,
-        s.speech_pitch,
-    );
+pub fn send_feedback(app: &AppHandle, s: &MurmelSettings, kind: &str, text: &str) {
+    crate::selftest_log::line(&format!("Rückmeldung {kind}: {text}"));
+    backend().send_feedback(app, s, kind, text);
 }
 
 fn run(app: &AppHandle, settings: &MurmelSettings, commands: &[Command]) {
-    let mut apps: Option<Vec<bridge::AppEntry>> = None;
     let mut done: Vec<String> = Vec::new();
     for (index, command) in commands.iter().enumerate() {
-        match execute(app, settings, command, &mut apps) {
+        match backend().execute(app, settings, command) {
             Ok(label) => done.push(label),
             Err(reason) => {
                 log::warn!("Befehl {command:?} fehlgeschlagen: {reason}");
@@ -95,7 +164,7 @@ fn run(app: &AppHandle, settings: &MurmelSettings, commands: &[Command]) {
     done.retain(|label| !label.is_empty());
     if !done.is_empty() {
         // Antworten wie „Nächster Wecker: …“ werden bei Sprachausgabe auch vorgelesen.
-        let kind = if commands.iter().any(|c| matches!(c, Command::NextAlarm)) {
+        let kind = if commands.iter().any(|c| matches!(c, Command::NextAlarm | Command::ShowAlarms)) {
             "info"
         } else {
             "ok"
@@ -104,177 +173,21 @@ fn run(app: &AppHandle, settings: &MurmelSettings, commands: &[Command]) {
     }
 }
 
-/// Führt einen Befehl aus. `Ok(Beschriftung)` oder `Err(Grund)`.
-fn execute(
-    app: &AppHandle,
-    settings: &MurmelSettings,
-    command: &Command,
-    apps: &mut Option<Vec<bridge::AppEntry>>,
-) -> Result<String, String> {
-    let ok = |label: String| -> Result<String, String> { Ok(label) };
-    match command {
-        Command::OpenApp(name) => {
-            if apps.is_none() {
-                *apps = Some(bridge::list_apps(app)?);
-            }
-            let entries = apps.as_deref().unwrap_or(&[]);
-            let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
-            let entry = best_app_match(name, &labels)
-                .map(|i| &entries[i])
-                .ok_or_else(|| format!("App „{name}“ nicht gefunden"))?;
-            bridge::act(app, "launchApp", json!({ "pkg": entry.pkg }))?;
-            ok(command.describe(Some(&entry.label)))
-        }
-        Command::CloseApp(name) => {
-            // Nur schließen (= Startseite), wenn die gemeinte App gerade vorne ist.
-            let front = bridge::foreground_app(app).unwrap_or_default();
-            if front.is_empty() || front == "app.murmel" {
-                return Ok(String::new());
-            }
-            let matches = match name {
-                None => true,
-                Some(name) => {
-                    if apps.is_none() {
-                        *apps = Some(bridge::list_apps(app)?);
-                    }
-                    let entries = apps.as_deref().unwrap_or(&[]);
-                    let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
-                    best_app_match(name, &labels).is_some_and(|i| entries[i].pkg == front)
-                }
-            };
-            if !matches {
-                return Ok(String::new());
-            }
-            global(app, command, "home")
-        }
-        Command::TimerStop { delete } => {
-            // Über die Bedienungshilfe: die Uhr-App nimmt diese Aufträge sonst nicht an.
-            let action = if *delete { "delete" } else { "pause" };
-            bridge::act(app, "clockTimer", json!({ "action": action }))?;
-            ok(if *delete { "Timer gelöscht".into() } else { "Timer pausiert".into() })
-        }
-        Command::TimerResume => {
-            bridge::act(app, "clockTimer", json!({ "action": "resume" }))?;
-            ok(command.describe(None))
-        }
-        Command::TimerDeleteAll => {
-            bridge::act(app, "clockTimer", json!({ "action": "deleteAll" }))?;
-            ok(command.describe(None))
-        }
-        Command::AlarmStop { delete } => {
-            bridge::act(app, "stopClock", json!({ "what": "alarm", "delete": delete }))?;
-            ok(command.describe(None))
-        }
-        Command::Light { target, on } => {
-            let names: Vec<String> = settings.shellys.iter().map(|d| d.name.clone()).collect();
-            let matched = match_devices(target, &names);
-            if matched.is_empty() {
-                return Err(if names.is_empty() {
-                    "Keine Lichter eingetragen".to_string()
-                } else {
-                    format!("Welches Licht? (gehört: {target})")
-                });
-            }
-            let devices: Vec<(String, String)> = matched
-                .iter()
-                .map(|&i| (settings.shellys[i].id.clone(), settings.shellys[i].password.clone()))
-                .collect();
-            let failed = bridge::shelly(app, &devices, *on)?;
-            if !failed.is_empty() {
-                let unreachable: Vec<&str> = matched
-                    .iter()
-                    .map(|&i| &settings.shellys[i])
-                    .filter(|d| failed.contains(&d.id))
-                    .map(|d| d.name.as_str())
-                    .collect();
-                return Err(format!("{} nicht erreichbar", unreachable.join(", ")));
-            }
-            let state = if *on { "an" } else { "aus" };
-            ok(if matched.len() == 1 {
-                format!("{} {state}", names[matched[0]])
-            } else {
-                format!("{} Lichter {state}", matched.len())
-            })
-        }
-        Command::NextAlarm => bridge::act_message(app, "nextAlarm", json!({})),
-        Command::ShowAlarms => {
-            bridge::act(app, "showAlarms", json!({}))?;
-            ok(command.describe(None))
-        }
-        Command::AlarmDay { hour, minute, weekday } => {
-            bridge::act(
-                app,
-                "alarm",
-                json!({ "hour": hour, "minute": minute, "weekday": weekday }),
-            )?;
-            ok(command.describe(None))
-        }
-        Command::OpenUrl { url, app: browser } => {
-            let mut pkg = String::new();
-            if let Some(name) = browser {
-                if apps.is_none() {
-                    *apps = Some(bridge::list_apps(app)?);
-                }
-                let entries = apps.as_deref().unwrap_or(&[]);
-                let labels: Vec<String> = entries.iter().map(|e| e.label.clone()).collect();
-                pkg = best_app_match(name, &labels)
-                    .map(|i| entries[i].pkg.clone())
-                    .ok_or_else(|| format!("App „{name}“ nicht gefunden"))?;
-            }
-            bridge::act(app, "openUrl", json!({ "url": url, "pkg": pkg }))?;
-            ok(command.describe(None))
-        }
-        Command::Home => global(app, command, "home"),
-        Command::Back => global(app, command, "back"),
-        Command::LockScreen => global(app, command, "lock"),
-        Command::Screenshot => global(app, command, "screenshot"),
-        Command::PowerMenu => global(app, command, "power"),
-        Command::Torch(switch) => {
-            let mode = match switch {
-                Switch::On => "on",
-                Switch::Off => "off",
-                Switch::Toggle => "toggle",
-            };
-            bridge::act(app, "torch", json!({ "mode": mode }))?;
-            ok(command.describe(None))
-        }
-        Command::MusicPlay => media(app, command, "play"),
-        Command::MusicPause => media(app, command, "pause"),
-        Command::MusicNext => media(app, command, "next"),
-        Command::MusicPrevious => media(app, command, "previous"),
-        Command::VolumeUp => volume(app, command, "up"),
-        Command::VolumeDown => volume(app, command, "down"),
-        Command::Timer { seconds } => {
-            bridge::act(app, "timer", json!({ "seconds": seconds }))?;
-            ok(command.describe(None))
-        }
-        Command::Alarm { hour, minute } => {
-            bridge::act(app, "alarm", json!({ "hour": hour, "minute": minute }))?;
-            ok(command.describe(None))
-        }
-        Command::OpenSettings(page) => {
-            let page = match page {
-                SettingsPage::General => "general",
-                SettingsPage::Wifi => "wifi",
-                SettingsPage::Bluetooth => "bluetooth",
-            };
-            bridge::act(app, "openSettings", json!({ "page": page }))?;
-            ok(command.describe(None))
-        }
-    }
-}
-
-fn global(app: &AppHandle, command: &Command, action: &str) -> Result<String, String> {
-    bridge::act(app, "global", json!({ "action": action }))?;
-    Ok(command.describe(None))
-}
-
-fn media(app: &AppHandle, command: &Command, action: &str) -> Result<String, String> {
-    bridge::act(app, "media", json!({ "action": action }))?;
-    Ok(command.describe(None))
-}
-
-fn volume(app: &AppHandle, command: &Command, direction: &str) -> Result<String, String> {
-    bridge::act(app, "volume", json!({ "direction": direction }))?;
-    Ok(command.describe(None))
+/// Test-Knopf in den Einstellungen: spielt die Rückmeldung `kind` (`ok`, `repeat`, `fail`) mit den
+/// aktuellen Einstellungen ab.
+#[tauri::command]
+#[specta::specta]
+pub async fn feedback_test(app: AppHandle, kind: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = murmel_settings::current();
+        let text = match kind.as_str() {
+            "ok" => "Verstanden",
+            "repeat" => "Bitte wiederholen",
+            _ => "Das geht nicht",
+        };
+        send_feedback(&app, &settings, &kind, text);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

@@ -1,0 +1,338 @@
+{
+  "en": {
+    "sidebar": {
+      "commands": "Voice commands",
+      "backup": "Backup",
+      "timers": "Timers"
+    },
+    "settings": {
+      "general": {
+        "shortcut": {
+          "bindings": {
+            "transcribe_command": {
+              "name": "Voice command",
+              "description": "Speak a command. It is carried out instead of typed."
+            }
+          }
+        }
+      },
+      "commands": {
+        "title": "Voice commands",
+        "remove": "Remove",
+        "enable": {
+          "label": "Use voice commands",
+          "description": "Off: Murmel only types what you say. On: Murmel can open programs, switch windows, set timers, control music and more."
+        },
+        "hotkey": {
+          "label": "Command shortcut",
+          "description": "Hold or press the shortcut and speak a command. No keyword is needed."
+        },
+        "keyword": {
+          "label": "Keyword at the start of a sentence",
+          "description": "If a sentence starts with this word and the rest is a command, it is carried out. Otherwise the sentence is typed normally.",
+          "word": "Keyword",
+          "wordDescription": "For example \"Computer\". Several words are fine."
+        },
+        "feedback": {
+          "title": "Feedback",
+          "mode": "Sound",
+          "modeDescription": "A bubble always appears: green = understood, yellow = please repeat, red = not possible.",
+          "modeOff": "Bubble only",
+          "modeTones": "Confirmation tones",
+          "modeVoice": "Spoken (Windows voice)",
+          "rate": "Speaking rate",
+          "rateDescription": "How fast the voice speaks.",
+          "pitch": "Pitch",
+          "pitchDescription": "How high the voice sounds.",
+          "applyVoice": "Apply",
+          "test": "Test",
+          "testDescription": "Plays the feedback with the current settings.",
+          "testOk": "Understood",
+          "testRepeat": "Repeat",
+          "testFail": "Not possible",
+          "voice": "Voice",
+          "voiceDescription": "Which installed Windows voice speaks. More voices can be added in Windows under Settings, Time & language, Speech.",
+          "voiceDefault": "Automatic (German, female)"
+        },
+        "links": {
+          "title": "Shortcuts",
+          "description": "\"Open <name>\" starts the target: a .lnk file (for example PowerToys Workspaces), a program, a folder or a web address.",
+          "name": "Name (spoken)",
+          "target": "Target (path or address)",
+          "add": "Add shortcut"
+        },
+        "lights": {
+          "title": "Lights (Shelly)",
+          "description": "Name as you say it and the Shelly's ID (for example shelly1minig3-aabbccddeeff). The IP address is found automatically. Works only in the home network.",
+          "name": "Name (for example Hall)",
+          "id": "ID (shelly...-...)",
+          "password": "Password (empty = none)",
+          "add": "Add light",
+          "passwordNote": "A password is only needed if you turned on authentication on the Shelly. The user is admin. It is stored in plain text in the app's data folder."
+        },
+        "keyLinks": {
+          "title": "Own key shortcuts",
+          "description": "Say \"press <name>\" to send a key combination to the front window, for example Equalizer = Ctrl+E. Alt+F4 and the Windows key are not available.",
+          "name": "Name (as spoken)",
+          "keys": "Keys, e.g. Ctrl+E",
+          "add": "Add shortcut"
+        },
+        "kasas": {
+          "title": "Sockets (Kasa HS100/HS110)",
+          "description": "Name as you say it and the MAC address of the socket. Murmel finds the IP address in your home network by itself. If that fails, enter a fixed IP address. Switch them like lights: \"lamp on\", \"all lights off\".",
+          "name": "Name (for example Floor lamp)",
+          "mac": "MAC address (50:C7:BF:...)",
+          "ip": "IP (optional)",
+          "add": "Add socket",
+          "note": "Works only in the home network, with the older Kasa firmware (no login). The MAC address is on the socket label and in the Kasa app under device info.",
+          "auth": "Authorization phrase (required)",
+          "authHint": "Must be said in the same sentence, e.g. \"Computer, level 10 authorization, floor lamp on\". Without this phrase set, sockets are never switched."
+        }
+      },
+      "backup": {
+        "title": "Backup",
+        "hint": "Saves all Murmel settings (voice commands, feedback, shortcuts, lights with passwords) and the selected model in an encrypted file. The model file itself is not included. Without the password the file cannot be opened and there is no recovery. The file also works on the Android app.",
+        "password": "Password",
+        "passwordDescription": "At least 6 characters.",
+        "passwordAgain": "Repeat password",
+        "passwordAgainDescription": "Only needed when saving.",
+        "export": "Save settings...",
+        "import": "Load settings...",
+        "mismatch": "The two passwords are different",
+        "saved": "Backup saved",
+        "loaded": "Settings applied.",
+        "models": {
+          "title": "Model files",
+          "hint": "Keep your own copy of a model, so you can set it up again even if it is no longer available online.",
+          "save": "Save a copy",
+          "saveDescription": "Copies the file of a downloaded model to a place you choose.",
+          "saveButton": "Save copy...",
+          "choose": "Choose a model",
+          "saved": "Model file saved",
+          "import": "Load a model from a file",
+          "importDescription": "Reads a saved model file (.gguf). For known models the checksum is verified.",
+          "importButton": "Choose file..."
+        }
+      },
+      "about": {
+        "commandList": {
+          "title": "Voice commands",
+          "description": "Turn them on under Voice commands first. Then start a command with the keyword or with the command shortcut. Up to three commands can be joined with \"und\" or \"dann\".",
+          "filter": "Search commands...",
+          "empty": "No command found."
+        }
+      },
+      "autoStop": {
+        "title": "Recording",
+        "label": "Stop automatically after a pause",
+        "description": "Recording ends by itself when you stop speaking for a while. Pressing the shortcut still ends it at once.",
+        "silence": "Pause until the end",
+        "silenceDescription": "Short values are fast but cut off thinking pauses. 2 to 3 seconds usually work well."
+      },
+      "history": {
+        "clearAll": "Clear history",
+        "clearConfirm": "Delete the entire history, including saved entries and all recordings? This cannot be undone.",
+        "clearFailed": "The history could not be cleared."
+      },
+      "timers": {
+        "running": {
+          "title": "Running timers and alarms",
+          "description": "Set them by voice, for example \"timer five minutes\" or \"alarm seven thirty\". They only ring while Murmel is running.",
+          "empty": "No timers or alarms set.",
+          "timer": "Timer, {{time}} left",
+          "paused": "paused",
+          "in": "in {{time}}",
+          "clearAll": "Delete all",
+          "stopRinging": "Stop ringing"
+        },
+        "ring": {
+          "title": "Ringing",
+          "description": "What you hear when a timer or alarm goes off. The sound ends by itself after the set number of repeats. \"Stop\" by voice or the button above ends it sooner.",
+          "sound": "Sound",
+          "soundDescription": "Beep, a spoken message, or your own sound file.",
+          "beep": "Beep",
+          "voice": "Voice message",
+          "file": "Own sound file",
+          "fileLabel": "Sound file",
+          "fileDescription": "wav, mp3, flac or ogg. If the file cannot be read, the beep plays.",
+          "noFile": "No file chosen",
+          "chooseFile": "Choose file",
+          "fileFilter": "Sound files",
+          "repeats": "Repeats",
+          "repeatsDescription": "How often the sound plays before the ringing stops by itself.",
+          "gap": "Pause between sounds",
+          "gapDescription": "Seconds between two sounds.",
+          "test": "Test the sound"
+        }
+      }
+    }
+  },
+  "de": {
+    "sidebar": {
+      "commands": "Sprachbefehle",
+      "backup": "Sicherung",
+      "timers": "Timer"
+    },
+    "settings": {
+      "general": {
+        "shortcut": {
+          "bindings": {
+            "transcribe_command": {
+              "name": "Sprachbefehl",
+              "description": "Einen Befehl sprechen. Er wird ausgeführt statt getippt."
+            }
+          }
+        }
+      },
+      "commands": {
+        "title": "Sprachbefehle",
+        "remove": "Entfernen",
+        "enable": {
+          "label": "Sprachbefehle verwenden",
+          "description": "Aus: Murmel tippt nur, was du sagst. An: Murmel kann Programme öffnen, Fenster wechseln, Timer stellen, Musik steuern und mehr."
+        },
+        "hotkey": {
+          "label": "Tastenkürzel für Befehle",
+          "description": "Kürzel halten oder drücken und einen Befehl sprechen. Ein Schlüsselwort ist nicht nötig."
+        },
+        "keyword": {
+          "label": "Schlüsselwort am Satzanfang",
+          "description": "Beginnt ein Satz mit diesem Wort und ist der Rest ein Befehl, wird er ausgeführt. Sonst wird der Satz normal getippt.",
+          "word": "Schlüsselwort",
+          "wordDescription": "Zum Beispiel „Computer“. Mehrere Wörter sind möglich."
+        },
+        "feedback": {
+          "title": "Rückmeldung",
+          "mode": "Ton",
+          "modeDescription": "Die Blase erscheint immer: grün = verstanden, gelb = bitte wiederholen, rot = nicht möglich.",
+          "modeOff": "Nur Blase",
+          "modeTones": "Quittungstöne",
+          "modeVoice": "Sprachausgabe (Windows-Stimme)",
+          "rate": "Sprechtempo",
+          "rateDescription": "Wie schnell die Stimme spricht.",
+          "pitch": "Tonhöhe",
+          "pitchDescription": "Wie hoch die Stimme klingt.",
+          "applyVoice": "Übernehmen",
+          "test": "Test",
+          "testDescription": "Spielt die Rückmeldung mit den aktuellen Einstellungen ab.",
+          "testOk": "Verstanden",
+          "testRepeat": "Wiederholen",
+          "testFail": "Geht nicht",
+          "voice": "Stimme",
+          "voiceDescription": "Welche installierte Windows-Stimme spricht. Weitere Stimmen lassen sich in Windows unter Einstellungen, Zeit und Sprache, Sprachausgabe hinzufügen.",
+          "voiceDefault": "Automatisch (Deutsch, weiblich)"
+        },
+        "links": {
+          "title": "Verknüpfungen",
+          "description": "„Öffne <Name>“ startet das Ziel: eine .lnk-Datei (z. B. PowerToys Workspaces), ein Programm, einen Ordner oder eine Webadresse.",
+          "name": "Name (gesprochen)",
+          "target": "Ziel (Pfad oder Adresse)",
+          "add": "Verknüpfung hinzufügen"
+        },
+        "lights": {
+          "title": "Lichter (Shelly)",
+          "description": "Bezeichnung, wie du sie sprichst, und die Kennung des Shelly (z. B. shelly1minig3-aabbccddeeff). Die IP-Adresse findet Murmel selbst. Funktioniert nur im Heimnetz.",
+          "name": "Bezeichnung (z. B. EG Flur)",
+          "id": "Kennung (shelly…-…)",
+          "password": "Passwort (leer = keins)",
+          "add": "Licht hinzufügen",
+          "passwordNote": "Ein Passwort ist nur nötig, wenn du am Shelly eine Anmeldung eingeschaltet hast. Benutzer ist admin. Es wird in Klartext im Datenordner der App gespeichert."
+        },
+        "keyLinks": {
+          "title": "Eigene Tastenkürzel",
+          "description": "Sage „drücke <Name>“, um eine Tastenkombination an das vordere Fenster zu senden, zum Beispiel Equalizer = Strg+E. Alt+F4 und die Windows-Taste gibt es nicht.",
+          "name": "Name (wie gesprochen)",
+          "keys": "Tasten, z. B. Strg+E",
+          "add": "Kürzel hinzufügen"
+        },
+        "kasas": {
+          "title": "Steckdosen (Kasa HS100/HS110)",
+          "description": "Bezeichnung, wie du sie sprichst, und die MAC-Adresse der Steckdose. Die IP-Adresse findet Murmel im Heimnetz selbst. Klappt das nicht, trage eine feste IP-Adresse ein. Geschaltet wird wie bei Lichtern: „Stehlampe an“, „alle Lichter aus“.",
+          "name": "Bezeichnung (z. B. Stehlampe)",
+          "mac": "MAC-Adresse (50:C7:BF:…)",
+          "ip": "IP (optional)",
+          "add": "Steckdose hinzufügen",
+          "note": "Funktioniert nur im Heimnetz und mit der älteren Kasa-Firmware (ohne Anmeldung). Die MAC-Adresse steht auf dem Aufkleber der Steckdose und in der Kasa-App unter Geräteinfo.",
+          "auth": "Autorisierungswort (nötig)",
+          "authHint": "Muss im selben Satz gesagt werden, z. B. „Computer, Ebene 10 Autorisation, Stehlampe an“. Ohne eingestelltes Wort schaltet Murmel keine Steckdose."
+        }
+      },
+      "backup": {
+        "title": "Sicherung",
+        "hint": "Speichert alle Einstellungen von Murmel (Sprachbefehle, Rückmeldung, Verknüpfungen, Lichter mit Passwörtern) und das gewählte Modell in einer verschlüsselten Datei. Die Modelldatei selbst ist nicht enthalten. Ohne das Passwort lässt sich die Datei nicht öffnen und es gibt keine Wiederherstellung. Die Datei funktioniert auch in der Android-App.",
+        "password": "Passwort",
+        "passwordDescription": "Mindestens 6 Zeichen.",
+        "passwordAgain": "Passwort wiederholen",
+        "passwordAgainDescription": "Nur beim Speichern nötig.",
+        "export": "Einstellungen speichern …",
+        "import": "Einstellungen laden …",
+        "mismatch": "Die beiden Passwörter sind verschieden",
+        "saved": "Sicherung gespeichert",
+        "loaded": "Einstellungen übernommen.",
+        "models": {
+          "title": "Modelldateien",
+          "hint": "Bewahre eine eigene Kopie eines Modells auf, damit du es auch dann wieder einrichten kannst, wenn es online nicht mehr zu haben ist.",
+          "save": "Kopie sichern",
+          "saveDescription": "Kopiert die Datei eines geladenen Modells an einen Ort deiner Wahl.",
+          "saveButton": "Kopie sichern …",
+          "choose": "Modell wählen",
+          "saved": "Modelldatei gesichert",
+          "import": "Modell aus Datei einlesen",
+          "importDescription": "Liest eine gesicherte Modelldatei (.gguf) ein. Bei bekannten Modellen wird die Prüfsumme kontrolliert.",
+          "importButton": "Datei wählen …"
+        }
+      },
+      "about": {
+        "commandList": {
+          "title": "Sprachbefehle",
+          "description": "Erst unter Sprachbefehle einschalten. Dann einen Befehl mit dem Schlüsselwort oder dem Befehls-Tastenkürzel beginnen. Bis zu drei Befehle lassen sich mit „und“ oder „dann“ verbinden.",
+          "filter": "Befehle durchsuchen …",
+          "empty": "Kein Befehl gefunden."
+        }
+      },
+      "autoStop": {
+        "title": "Aufnahme",
+        "label": "Nach einer Pause automatisch beenden",
+        "description": "Die Aufnahme endet von selbst, wenn du eine Weile nichts mehr sagst. Das Tastenkürzel beendet weiterhin sofort.",
+        "silence": "Pause bis zum Ende",
+        "silenceDescription": "Kurze Werte sind schnell, schneiden aber Denkpausen ab. Mit 2 bis 3 Sekunden fährt man meist gut."
+      },
+      "history": {
+        "clearAll": "Verlauf leeren",
+        "clearConfirm": "Den gesamten Verlauf löschen, auch gespeicherte Einträge und alle Aufnahmen? Das lässt sich nicht rückgängig machen.",
+        "clearFailed": "Der Verlauf konnte nicht geleert werden."
+      },
+      "timers": {
+        "running": {
+          "title": "Laufende Timer und Wecker",
+          "description": "Per Sprache stellen, zum Beispiel „Timer fünf Minuten“ oder „Wecker sieben Uhr dreißig“. Sie klingeln nur, solange Murmel läuft.",
+          "empty": "Keine Timer oder Wecker gestellt.",
+          "timer": "Timer, noch {{time}}",
+          "paused": "pausiert",
+          "in": "in {{time}}",
+          "clearAll": "Alle löschen",
+          "stopRinging": "Klingeln stoppen"
+        },
+        "ring": {
+          "title": "Klingeln",
+          "description": "Was zu hören ist, wenn ein Timer oder Wecker abläuft. Der Ton endet nach der eingestellten Zahl von Wiederholungen von selbst. „Stopp“ per Sprache oder der Knopf oben beendet es früher.",
+          "sound": "Ton",
+          "soundDescription": "Piepton, eine gesprochene Ansage oder eine eigene Tondatei.",
+          "beep": "Piepton",
+          "voice": "Ansage mit Stimme",
+          "file": "Eigene Tondatei",
+          "fileLabel": "Tondatei",
+          "fileDescription": "wav, mp3, flac oder ogg. Ist die Datei nicht lesbar, klingelt der Piepton.",
+          "noFile": "Keine Datei gewählt",
+          "chooseFile": "Datei wählen",
+          "fileFilter": "Tondateien",
+          "repeats": "Wiederholungen",
+          "repeatsDescription": "Wie oft der Ton gespielt wird, bevor das Klingeln von selbst endet.",
+          "gap": "Pause zwischen den Tönen",
+          "gapDescription": "Sekunden zwischen zwei Tönen.",
+          "test": "Ton testen"
+        }
+      }
+    }
+  }
+}

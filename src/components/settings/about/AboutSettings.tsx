@@ -10,6 +10,7 @@ import { AppLanguageSelector } from "../AppLanguageSelector";
 import { ShowWhatsNewOnUpdate } from "../ShowWhatsNewOnUpdate";
 import { ThemeSelector } from "../ThemeSelector";
 import { LogDirectory } from "../debug";
+import { CommandList } from "./CommandList";
 
 export const AboutSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -31,7 +32,7 @@ export const AboutSettings: React.FC = () => {
 
   const handleDonateClick = async () => {
     try {
-      await openUrl("https://handy.computer/donate");
+      await openUrl("https://www.paypal.com/donate/?hosted_button_id=TBM9JUQ63CV58");
     } catch (error) {
       console.error("Failed to open donate link:", error);
     }
@@ -93,6 +94,7 @@ export const AboutSettings: React.FC = () => {
           </div>
         </SettingContainer>
       </SettingsGroup>
+      <CommandList />
     </div>
   );
 };

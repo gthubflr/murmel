@@ -54,8 +54,91 @@ pub enum Command {
     AlarmDay { hour: u8, minute: u8, weekday: u8 },
     /// Webadresse öffnen, optional in einer bestimmten App (Name wie gesprochen).
     OpenUrl { url: String, app: Option<String> },
+    /// Wie [`Command::Light`], aber mit Autorisierungswort im selben Satz: Steckdosen dürfen schalten.
+    LightAuthorized { target: String, on: bool },
     /// Licht schalten. `target`: gesprochene Bezeichnung, siehe [`match_devices`].
     Light { target: String, on: bool },
+    /// Zu einem offenen Fenster wechseln (nur Windows). Name wie gesprochen.
+    SwitchWindow(String),
+    /// Zum nächsten Fenster wechseln (nur Windows, wie Alt+Tab).
+    NextWindow,
+    /// Eine Taste oder Tastenkombination an das vordere Fenster senden (nur Windows).
+    Keys { combo: KeyCombo, label: String },
+    /// Ein selbst angelegtes Tastenkürzel (Name wie gesprochen, nur Windows).
+    CustomKeys(String),
+    /// Das Fenster unter dem Mauszeiger scrollen (nur Windows).
+    Scroll { down: bool, amount: ScrollAmount },
+    /// Startmenü öffnen (nur Windows).
+    StartMenu,
+    /// Im Startmenü suchen: Startmenü öffnen und den Begriff tippen (nur Windows).
+    StartSearch(String),
+    /// Alle Wecker löschen (nur Windows; Timer und Wecker sind dort selbst verwaltet).
+    AlarmDeleteAll,
+    /// Alle Timer und alle Wecker löschen (nur Windows).
+    ScheduleClear,
+    /// Die letzten Wörter im aktuellen Textfeld löschen (Strg+Rücktaste bzw. Textbearbeitung).
+    DeleteWords(u32),
+    /// Den Cursor im aktuellen Textfeld bewegen.
+    MoveCursor(TextNav),
+    /// Die Zeile mit dem Cursor löschen (samt Zeilenumbruch).
+    DeleteLine,
+    /// Die nächsten Wörter rechts vom Cursor löschen.
+    DeleteNextWords(u32),
+    /// Im aktuellen Textfeld den ganzen Text löschen (Strg+A, Entf; nur Windows).
+    ClearText,
+    /// Eine bestimmte Seite der Windows-Einstellungen öffnen (nur Windows).
+    SettingsTopic { uri: &'static str, label: &'static str },
+    /// Im Browser suchen (nur Windows): Adressleiste, Suchbegriff, Enter. `browser`: Name wie
+    /// gesprochen, `None` = der gerade vordere Browser oder der Standardbrowser.
+    Search { query: String, browser: Option<String> },
+}
+
+/// Wohin der Cursor springt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextNav {
+    /// Ganz an den Anfang des Textes.
+    TextStart,
+    /// Ganz ans Ende des Textes.
+    TextEnd,
+    /// An den Anfang der Zeile.
+    LineStart,
+    /// Ans Ende der Zeile.
+    LineEnd,
+    /// So viele Zeichen verschieben: negativ nach links, positiv nach rechts.
+    Chars(i32),
+}
+
+/// Wie weit gescrollt wird.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAmount {
+    Small,
+    Normal,
+    Large,
+    /// Ganz nach oben oder unten.
+    Edge,
+}
+
+use crate::keycombo::{combo_from_words, is_modifier_word, key_from_word, Key, KeyCombo};
+
+/// Gibt es den Befehl unter Windows? (Taschenlampe nicht.)
+pub fn supported_on_windows(command: &Command) -> bool {
+    !matches!(command, Command::Torch(_))
+}
+
+/// Gibt es den Befehl unter Android? Fenster, Startmenü und Tastenkürzel nicht; Textbearbeitung
+/// im Feld mit Fokus, Scrollen und die Suche im Browser schon.
+pub fn supported_on_android(command: &Command) -> bool {
+    match command {
+        Command::SwitchWindow(_)
+        | Command::NextWindow
+        | Command::CustomKeys(_)
+        | Command::StartMenu
+        | Command::StartSearch(_)
+        | Command::AlarmDeleteAll
+        | Command::ScheduleClear => false,
+        Command::Keys { .. } => crate::textedit::text_action(command).is_some(),
+        _ => true,
+    }
 }
 
 impl Command {
@@ -79,10 +162,41 @@ impl Command {
             Command::Timer { seconds } => format!("Timer {}", duration_text(*seconds)),
             Command::Alarm { hour, minute } => format!("Wecker {hour:02}:{minute:02}"),
             Command::PowerMenu => "Ausschaltmenü".into(),
+            Command::SwitchWindow(name) => format!("Wechsle zu {name}"),
+            Command::NextWindow => "Nächstes Fenster".into(),
+            Command::Keys { label, .. } => label.clone(),
+            Command::CustomKeys(name) => name.clone(),
+            Command::Scroll { down: true, amount: ScrollAmount::Edge } => "Ganz nach unten".into(),
+            Command::Scroll { down: false, amount: ScrollAmount::Edge } => "Ganz nach oben".into(),
+            Command::Scroll { down: true, .. } => "Nach unten".into(),
+            Command::Scroll { down: false, .. } => "Nach oben".into(),
+            Command::Search { query, browser: None } => format!("Suche: {query}"),
+            Command::Search { query, browser: Some(browser) } => {
+                let mut name = browser.chars();
+                let name: String = name.next().map(|c| c.to_uppercase().chain(name).collect()).unwrap_or_default();
+                format!("Suche in {name}: {query}")
+            }
+            Command::ClearText => "Text gelöscht".into(),
+            Command::MoveCursor(TextNav::TextStart) => "Cursor am Anfang".into(),
+            Command::MoveCursor(TextNav::TextEnd) => "Cursor am Ende".into(),
+            Command::MoveCursor(TextNav::LineStart) => "Cursor am Zeilenanfang".into(),
+            Command::MoveCursor(TextNav::LineEnd) => "Cursor am Zeilenende".into(),
+            Command::MoveCursor(TextNav::Chars(n)) if *n < 0 => format!("Cursor {} links", n.unsigned_abs()),
+            Command::MoveCursor(TextNav::Chars(n)) => format!("Cursor {n} rechts"),
+            Command::DeleteLine => "Zeile gelöscht".into(),
+            Command::DeleteNextWords(1) => "Nächstes Wort gelöscht".into(),
+            Command::DeleteNextWords(n) => format!("Nächste {n} Wörter gelöscht"),
+            Command::DeleteWords(1) => "Wort gelöscht".into(),
+            Command::DeleteWords(n) => format!("{n} Wörter gelöscht"),
+            Command::StartMenu => "Startmenü".into(),
+            Command::StartSearch(query) => format!("Startmenü: {query}"),
+            Command::AlarmDeleteAll => "Alle Wecker gelöscht".into(),
+            Command::ScheduleClear => "Alle Timer und Wecker gelöscht".into(),
+            Command::SettingsTopic { label, .. } => format!("Öffne {label}"),
             Command::TimerResume => "Timer läuft weiter".into(),
             Command::TimerDeleteAll => "Alle Timer gelöscht".into(),
-            Command::Light { on: true, .. } => "Licht an".into(),
-            Command::Light { on: false, .. } => "Licht aus".into(),
+            Command::Light { on: true, .. } | Command::LightAuthorized { on: true, .. } => "Licht an".into(),
+            Command::Light { on: false, .. } | Command::LightAuthorized { on: false, .. } => "Licht aus".into(),
             Command::NextAlarm => "Nächster Wecker".into(),
             Command::ShowAlarms => "Weckerliste".into(),
             Command::AlarmDay { hour, minute, weekday } => {
@@ -204,6 +318,55 @@ pub struct RouteConfig {
     /// Bezeichnungen schaltbarer Geräte (Lichter). „Flur an“ gilt per Schlüsselwort nur
     /// als Befehl, wenn es dazu ein Gerät gibt.
     pub devices: Vec<String>,
+    /// Autorisierungswort für Steckdosen (z. B. „Ebene 10 Autorisation“): muss im selben Satz
+    /// vorkommen, sonst schaltet Murmel keine Steckdose. `None` = nie freigegeben.
+    pub auth_phrase: Option<String>,
+}
+
+/// Gleiches Wort? Zahlen als Wort oder Ziffer („zehn“ = „10“) und ähnliche Schreibweisen zählen.
+fn same_token(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Some(x), Some(y)) = (number_word(a), number_word(b)) {
+        return x == y;
+    }
+    a.chars().count() >= 5 && b.chars().count() >= 5 && similarity(a, b) >= 0.8
+}
+
+/// Sucht `phrase` (aufeinanderfolgende Wörter) im Satz. Liefert den Satz ohne die Phrase und ob sie
+/// vorkam. Eine leere Phrase kommt nie vor.
+fn take_auth(text: &str, phrase: Option<&str>) -> (String, bool) {
+    let Some(phrase) = phrase else { return (text.to_string(), false) };
+    let wanted: Vec<String> = normalize(phrase).split_whitespace().map(str::to_string).collect();
+    if wanted.is_empty() {
+        return (text.to_string(), false);
+    }
+    // Pro Wort des Satzes die normalisierten Teile; „10:30“ o. Ä. kann mehrere ergeben.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let norm: Vec<String> = words.iter().map(|w| normalize(w).trim().to_string()).collect();
+    'start: for start in 0..words.len() {
+        for (offset, want) in wanted.iter().enumerate() {
+            match norm.get(start + offset) {
+                Some(got) if same_token(got, want) => {}
+                _ => continue 'start,
+            }
+        }
+        let rest: Vec<&str> = words[..start].iter().chain(words[start + wanted.len()..].iter()).copied().collect();
+        return (rest.join(" "), true);
+    }
+    (text.to_string(), false)
+}
+
+/// Markiert Lichtbefehle als freigegeben (Steckdosen dürfen dann schalten).
+fn authorize(commands: Vec<Command>) -> Vec<Command> {
+    commands
+        .into_iter()
+        .map(|c| match c {
+            Command::Light { target, on } => Command::LightAuthorized { target, on },
+            other => other,
+        })
+        .collect()
 }
 
 /// Entfernt ein Schlüsselwort am Satzanfang und liefert den Rest. `None`, wenn der Satz
@@ -227,7 +390,29 @@ pub fn strip_keyword(text: &str, keywords: &[String]) -> Option<String> {
 
 /// Zerlegt einen Satz (ohne Schlüsselwort) an „und“ / „dann“ in einzelne Befehle.
 pub fn parse_commands(text: &str) -> Parsed {
+    // Die Suche nimmt den Rest des Satzes als Suchbegriff mit (ein „und“ darin trennt nicht)
+    // und behält Groß-/Kleinschreibung und Umlaute: deshalb aus dem Originaltext gelesen.
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for (i, word) in words.iter().enumerate() {
+        let starts_segment = i == 0 || matches!(normalize(words[i - 1]).trim(), "und" | "dann" | "danach");
+        if starts_segment && matches!(normalize(word).trim(), "suche" | "suchen" | "such") {
+            if let Some(search) = parse_search(&words[i..]) {
+                let mut parsed = parse_commands(&words[..i].join(" "));
+                parsed.commands.push(search);
+                return parsed;
+            }
+        }
+    }
     let normalized = normalize(text);
+    // „alle Timer und alle Wecker löschen“: ein Satz mit „und“, der nicht getrennt werden darf.
+    {
+        let words: Vec<&str> = normalized.split_whitespace().collect();
+        let delete = words.iter().any(|w| w.starts_with("loesch") || w.starts_with("entfern"));
+        let all = words.iter().any(|w| matches!(*w, "alle" | "alles" | "saemtliche"));
+        if delete && all && words.contains(&"timer") && words.contains(&"wecker") {
+            return Parsed { commands: vec![Command::ScheduleClear], unknown: Vec::new() };
+        }
+    }
     let mut parsed = Parsed::default();
     let mut segment: Vec<&str> = Vec::new();
     let mut flush = |segment: &mut Vec<&str>, parsed: &mut Parsed| {
@@ -288,7 +473,9 @@ pub fn route(text: &str, forced: bool, cfg: &RouteConfig) -> Route {
     }
     if forced {
         let body = strip_keyword(text, &cfg.keywords).unwrap_or_else(|| text.to_string());
+        let (body, authorized) = take_auth(&body, cfg.auth_phrase.as_deref());
         return match all_known(&body) {
+            Some(commands) if authorized => Route::Commands(authorize(commands)),
             Some(commands) => Route::Commands(commands),
             None => Route::NotUnderstood(text.to_string()),
         };
@@ -296,8 +483,14 @@ pub fn route(text: &str, forced: bool, cfg: &RouteConfig) -> Route {
     if !cfg.keyword_enabled {
         return Route::Dictation;
     }
-    match strip_keyword(text, &cfg.keywords).and_then(|rest| all_known(&rest)) {
-        Some(commands) if lights_known(&commands, &cfg.devices) => Route::Commands(commands),
+    let Some(rest) = strip_keyword(text, &cfg.keywords) else {
+        return Route::Dictation;
+    };
+    let (rest, authorized) = take_auth(&rest, cfg.auth_phrase.as_deref());
+    match all_known(&rest) {
+        Some(commands) if lights_known(&commands, &cfg.devices) => {
+            Route::Commands(if authorized { authorize(commands) } else { commands })
+        }
         _ => Route::Dictation,
     }
 }
@@ -331,6 +524,8 @@ fn device_keys(text: &str) -> Vec<String> {
             "eg" => "erdgeschoss",
             "og" => "obergeschoss",
             "ug" => "untergeschoss",
+            // Synonyme: „Fernseher“ ist „TV“.
+            "fernseher" | "fernsehgeraet" | "fernsehapparat" => "tv",
             other => other,
         })
         .filter(|t| !GENERIC_WORDS.contains(t))
@@ -362,6 +557,25 @@ pub fn match_devices(target: &str, labels: &[String]) -> Vec<usize> {
     let wanted = device_keys(target);
     if wanted.is_empty() {
         return Vec::new();
+    }
+    // Entspricht die Bezeichnung genau einem Gerät („TV“ gegenüber „Schlafzimmer TV“), meint sie nur
+    // dieses. Sonst würden „TV an“ und „Schlafzimmer TV an“ beide Geräte schalten.
+    let mut wanted_set = wanted.clone();
+    wanted_set.sort();
+    wanted_set.dedup();
+    let exact: Vec<usize> = labels
+        .iter()
+        .enumerate()
+        .filter(|(_, label)| {
+            let mut keys = device_keys(label);
+            keys.sort();
+            keys.dedup();
+            keys == wanted_set
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if !exact.is_empty() {
+        return exact;
     }
     // Pro Gerät: wie viele Suchwörter passen?
     let hits: Vec<usize> = labels
@@ -404,7 +618,7 @@ const APP_SIMILARITY: f32 = 0.72;
 
 /// Kleinschreibung, Umlaute als ae/oe/ue/ss, Satzzeichen weg. Uhrzeiten wie „7:30“
 /// werden zu „7 uhr 30“.
-fn normalize(text: &str) -> String {
+pub(crate) fn normalize(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
@@ -474,7 +688,7 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
             _ => Switch::Toggle,
         }));
     }
-    let device = has(tokens, &["handy", "telefon", "smartphone", "geraet"]);
+    let device = has(tokens, &["handy", "telefon", "smartphone", "geraet", "rechner", "pc", "laptop"]);
     if (device
         && has(
             tokens,
@@ -495,6 +709,9 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
                 "anhalten", "halte", "aus", "ausschalten", "ausmachen", "abschalten",
             ],
         );
+    if has(tokens, &["weckerliste", "timerliste", "wecker-liste"]) {
+        return Some(Command::ShowAlarms);
+    }
     if has(tokens, &["timer"]) {
         if has(tokens, &["fortsetzen", "fortsetze", "weiter", "weiterlaufen", "fortfahren"]) {
             return Some(Command::TimerResume);
@@ -508,6 +725,9 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
         return timer_seconds(tokens).map(|seconds| Command::Timer { seconds });
     }
     if has(tokens, &["wecker"]) {
+        if delete && has(tokens, &["alle", "alles", "saemtliche"]) {
+            return Some(Command::AlarmDeleteAll);
+        }
         if has(tokens, &["wann", "naechste", "naechsten", "naechster", "klingelt"]) {
             return Some(Command::NextAlarm);
         }
@@ -522,6 +742,9 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
             Some(weekday) => Command::AlarmDay { hour, minute, weekday },
             None => Command::Alarm { hour, minute },
         });
+    }
+    if let Some(command) = key_command(tokens) {
+        return Some(command);
     }
     if let Some((url, app)) = open_url(tokens) {
         return Some(Command::OpenUrl { url, app });
@@ -541,6 +764,9 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
     if joined.contains("bluetooth") {
         return Some(Command::OpenSettings(SettingsPage::Bluetooth));
     }
+    if let Some((uri, label)) = settings_topic(tokens) {
+        return Some(Command::SettingsTopic { uri, label });
+    }
     if has(tokens, &["einstellungen", "einstellung"]) {
         return Some(Command::OpenSettings(SettingsPage::General));
     }
@@ -554,6 +780,15 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
             && has(tokens, &["runter", "senken", "niedriger", "verringern", "reduzieren", "leise"]))
     {
         return Some(Command::VolumeDown);
+    }
+    if has(tokens, &["fenster"]) && tokens.len() <= 3 {
+        let wants_next = has(tokens, &["naechstes", "naechste", "naechsten", "wechseln", "wechsle"]);
+        if wants_next && !has(tokens, &["zu", "zum", "auf"]) {
+            return Some(Command::NextWindow);
+        }
+    }
+    if let Some(name) = switch_window_name(tokens) {
+        return Some(Command::SwitchWindow(name));
     }
     let media_word = has(tokens, &["musik", "lied", "titel", "song", "wiedergabe"]);
     if has(tokens, &["naechstes", "naechster", "naechste", "ueberspringen", "skip"]) {
@@ -573,7 +808,7 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
     if media_word {
         return Some(if has(tokens, OFF) { Command::MusicPause } else { Command::MusicPlay });
     }
-    if has(tokens, &["startseite", "startbildschirm", "home", "homescreen", "hauptbildschirm"]) {
+    if has(tokens, HOME_WORDS) {
         return Some(Command::Home);
     }
     if has(tokens, &["zurueck"]) && tokens.len() <= 3 {
@@ -583,6 +818,366 @@ fn parse_segment(tokens: &[&str]) -> Option<Command> {
         return Some(light);
     }
     open_app_name(tokens).map(Command::OpenApp)
+}
+
+/// Seiten der Windows-Einstellungen: (Wörter, Adresse, Beschriftung, auch ohne „Einstellungen“).
+const SETTINGS_TOPICS: &[(&[&str], &str, &str, bool)] = &[
+    (&["update", "updates", "aktualisierung", "aktualisierungen", "windowsupdate"], "ms-settings:windowsupdate", "Windows Update", true),
+    (&["bildschirm", "anzeige", "display", "monitor"], "ms-settings:display", "Anzeige", false),
+    (&["sound", "ton", "audio", "klang"], "ms-settings:sound", "Sound", false),
+    (&["apps", "anwendungen", "programme"], "ms-settings:appsfeatures", "Apps", false),
+    (&["netzwerk", "internet"], "ms-settings:network", "Netzwerk", false),
+    (&["personalisierung", "hintergrund", "farben", "design", "themes"], "ms-settings:personalization", "Personalisierung", false),
+    (&["konto", "konten", "benutzerkonto", "benutzerkonten"], "ms-settings:yourinfo", "Konto", false),
+    (&["datenschutz"], "ms-settings:privacy", "Datenschutz", false),
+    (&["akku", "energie", "energiesparen", "energieoptionen", "strom"], "ms-settings:powersleep", "Energie", false),
+    (&["speicher", "speicherplatz"], "ms-settings:storagesense", "Speicher", false),
+    (&["standardapps", "standardprogramme"], "ms-settings:defaultapps", "Standard-Apps", false),
+    (&["datum", "uhrzeit", "zeit"], "ms-settings:dateandtime", "Datum und Uhrzeit", false),
+    (&["sprache", "region", "spracheinstellungen"], "ms-settings:regionlanguage", "Sprache und Region", false),
+    (&["drucker", "scanner"], "ms-settings:printers", "Drucker", false),
+    (&["maus", "touchpad"], "ms-settings:mousetouchpad", "Maus", false),
+    (&["tastatur", "eingabe"], "ms-settings:typing", "Eingabe", false),
+    (&["benachrichtigungen", "mitteilungen"], "ms-settings:notifications", "Benachrichtigungen", false),
+    (&["taskleiste"], "ms-settings:taskbar", "Taskleiste", false),
+    (&["autostart"], "ms-settings:startupapps", "Autostart", false),
+    (&["wiederherstellung", "zuruecksetzen"], "ms-settings:recovery", "Wiederherstellung", false),
+    (&["barrierefreiheit"], "ms-settings:easeofaccess", "Barrierefreiheit", false),
+    (&["vpn"], "ms-settings:network-vpn", "VPN", false),
+    (&["hotspot"], "ms-settings:network-mobilehotspot", "Hotspot", false),
+    (&["flugmodus"], "ms-settings:network-airplanemode", "Flugmodus", false),
+    (&["nachtlicht", "nachtmodus"], "ms-settings:nightlight", "Nachtlicht", false),
+    (&["systeminfo", "systeminformationen", "geraeteinformationen"], "ms-settings:about", "Systeminfo", false),
+    (&["defender", "windowssicherheit", "sicherheit"], "windowsdefender:", "Windows-Sicherheit", false),
+];
+
+/// „Einstellungen Bildschirm“, „Soundeinstellungen“, „Windows Update“: die passende Seite.
+fn settings_topic(tokens: &[&str]) -> Option<(&'static str, &'static str)> {
+    // „Soundeinstellungen“ in „sound“ und „einstellungen“ zerlegen.
+    let mut words: Vec<&str> = Vec::new();
+    for token in tokens {
+        match token.strip_suffix("einstellungen").or_else(|| token.strip_suffix("einstellung")) {
+            Some(prefix) if !prefix.is_empty() => {
+                words.push(prefix);
+                words.push("einstellungen");
+            }
+            _ => words.push(token),
+        }
+    }
+    let wants_settings = has(&words, &["einstellungen", "einstellung"]);
+    SETTINGS_TOPICS
+        .iter()
+        .find(|(keys, _, _, bare)| has(&words, keys) && (wants_settings || *bare))
+        .map(|(_, uri, label, _)| (*uri, *label))
+}
+
+/// „Cursor ans Ende“, „Cursor an den Anfang“, „Zeilenende“, „Cursor drei Zeichen nach links“.
+fn cursor_move(tokens: &[&str]) -> Option<TextNav> {
+    let cursor = has(tokens, &["cursor", "zeiger", "einfuegemarke", "textcursor"]);
+    if has(tokens, &["zeilenanfang", "zeilenstart", "zeilenbeginn"]) {
+        return Some(TextNav::LineStart);
+    }
+    if has(tokens, &["zeilenende"]) {
+        return Some(TextNav::LineEnd);
+    }
+    if has(tokens, &["textanfang", "textbeginn"]) {
+        return Some(TextNav::TextStart);
+    }
+    if has(tokens, &["textende"]) {
+        return Some(TextNav::TextEnd);
+    }
+    if cursor && has(tokens, &["ende", "schluss"]) {
+        return Some(TextNav::TextEnd);
+    }
+    if cursor && has(tokens, &["anfang", "beginn"]) {
+        return Some(TextNav::TextStart);
+    }
+    if (cursor || has(tokens, &["zeichen"])) && has(tokens, &["links", "rechts"]) {
+        let count = tokens.iter().find_map(|t| number_word(t)).unwrap_or(1).clamp(1, 200) as i32;
+        return Some(TextNav::Chars(if has(tokens, &["links"]) { -count } else { count }));
+    }
+    None
+}
+
+/// „drei“ oder „3“ als Zahl (bis zwölf als Wort).
+fn number_word(word: &str) -> Option<u32> {
+    if let Ok(n) = word.parse::<u32>() {
+        return Some(n);
+    }
+    Some(match word {
+        "ein" | "eine" | "einen" | "einem" | "eins" => 1,
+        "zwei" => 2,
+        "drei" => 3,
+        "vier" => 4,
+        "fuenf" => 5,
+        "sechs" => 6,
+        "sieben" => 7,
+        "acht" => 8,
+        "neun" => 9,
+        "zehn" => 10,
+        "elf" => 11,
+        "zwoelf" => 12,
+        _ => return None,
+    })
+}
+
+const BROWSERS: &[&str] = &["firefox", "chrome", "edge", "brave", "opera", "vivaldi"];
+
+/// „suche in Firefox nach Wetter“ aus den Originalwörtern (ab „suche“ bis zum Satzende).
+fn parse_search(words: &[&str]) -> Option<Command> {
+    const GLUE: &[&str] = &["in", "im", "bei", "mit", "auf", "ueber", "per", "den", "die", "das", "dem", "bitte", "mal", "browser"];
+    const GENERIC: &[&str] = &["internet", "web", "netz", "google"];
+    let rest = &words[1..];
+    let nach = rest.iter().position(|w| normalize(w).trim() == "nach");
+    let (browser_words, query_words): (&[&str], &[&str]) = match nach {
+        Some(n) => (&rest[..n], &rest[n + 1..]),
+        // „suche in Firefox Shelly“ ohne „nach“: Präposition und Browsername, dann der Suchbegriff.
+        None if rest.len() >= 3
+            && matches!(normalize(rest[0]).trim(), "in" | "im" | "bei")
+            && (BROWSERS.contains(&normalize(rest[1]).trim())
+                || matches!(normalize(rest[1]).trim(), "startmenue" | "startmenu")) =>
+        {
+            (&rest[..2], &rest[2..])
+        }
+        // „Start Menü“ in zwei Wörtern.
+        None if rest.len() >= 4
+            && matches!(normalize(rest[0]).trim(), "in" | "im" | "bei")
+            && normalize(rest[1]).trim() == "start"
+            && matches!(normalize(rest[2]).trim(), "menue" | "menu") =>
+        {
+            (&rest[..3], &rest[3..])
+        }
+        None => (&[], rest),
+    };
+    let browser: Vec<String> = browser_words
+        .iter()
+        .map(|w| normalize(w).trim().to_string())
+        .filter(|w| !w.is_empty() && !GLUE.contains(&w.as_str()))
+        .collect();
+    if browser.len() > 3 {
+        return None;
+    }
+    // „suche im Startmenü nach Rechner“: kein Browser, sondern die Startmenü-Suche.
+    if matches!(browser.join("").as_str(), "startmenue" | "startmenu") {
+        let query = query_words
+            .join(" ")
+            .trim_matches(|c: char| ".,!?;:\"'„“”‚‘’".contains(c) || c.is_whitespace())
+            .to_string();
+        return (!query.is_empty()).then_some(Command::StartSearch(query));
+    }
+    let mut browser = (!browser.is_empty() && !GENERIC.contains(&browser.join(" ").as_str()))
+        .then(|| browser.join(" "));
+    let mut query: Vec<&str> = query_words.to_vec();
+    // „suche nach Katzen in Firefox“: der Browser am Ende gehört nicht zum Suchbegriff.
+    if browser.is_none() && query.len() >= 3 {
+        let (prep, name) = (normalize(query[query.len() - 2]), normalize(query[query.len() - 1]));
+        if matches!(prep.trim(), "in" | "im" | "bei") && BROWSERS.contains(&name.trim()) {
+            browser = Some(name.trim().to_string());
+            query.truncate(query.len() - 2);
+        }
+    }
+    let query = query
+        .join(" ")
+        .trim_matches(|c: char| ".,!?;:\"'„“”‚‘’".contains(c) || c.is_whitespace())
+        .to_string();
+    (!query.is_empty()).then_some(Command::Search { query, browser })
+}
+
+/// Tasten („Enter“, „kopieren“, „Strg C“, „nächster Tab“), Scrollen und „drücke Name“.
+fn key_command(tokens: &[&str]) -> Option<Command> {
+    const PRESS: &[&str] = &["druecke", "druecken", "sende", "senden", "taste"];
+    let pressing = tokens.iter().any(|t| matches!(*t, "druecke" | "druecken" | "sende" | "senden"));
+    let words: Vec<&str> = tokens
+        .iter()
+        .copied()
+        .filter(|t| !FILLERS.contains(t) && !PRESS.contains(t))
+        .collect();
+    let keys = |combo: KeyCombo, label: &str| Some(Command::Keys { combo, label: label.to_string() });
+
+    // Startmenü öffnen: „Startmenü“, „öffne das Startmenü“, „Start Menü“.
+    if has(tokens, &["startmenue", "startmenu"]) || (has(tokens, &["start"]) && has(tokens, &["menue", "menu"])) {
+        return Some(Command::StartMenu);
+    }
+
+    // Scrollen: „scrolle nach unten“, „ganz nach oben scrollen“.
+    if has_prefix(tokens, "scroll") {
+        let up = has(tokens, &["hoch", "oben", "rauf", "aufwaerts", "zurueck"]);
+        let amount = if has(tokens, &["ganz"]) {
+            ScrollAmount::Edge
+        } else if has(tokens, &["viel", "weit", "mehr", "weiter"]) && !has(tokens, &["etwas"]) {
+            ScrollAmount::Large
+        } else if has(tokens, &["etwas", "bisschen", "kurz", "wenig", "leicht"]) {
+            ScrollAmount::Small
+        } else {
+            ScrollAmount::Normal
+        };
+        return Some(Command::Scroll { down: !up, amount });
+    }
+
+    // Tabs im Browser.
+    if has(tokens, &["tab", "reiter"]) {
+        if has(tokens, &["taste"]) {
+            return keys(KeyCombo::key(Key::Tab), "Tab");
+        }
+        let number = words.iter().find_map(|t| match *t {
+            "eins" | "1" => Some(1),
+            "zwei" | "2" => Some(2),
+            "drei" | "3" => Some(3),
+            "vier" | "4" => Some(4),
+            "fuenf" | "5" => Some(5),
+            "sechs" | "6" => Some(6),
+            "sieben" | "7" => Some(7),
+            "acht" | "8" => Some(8),
+            "neun" | "9" => Some(9),
+            _ => None,
+        });
+        if let Some(n) = number {
+            return keys(KeyCombo::ctrl(Key::Digit(n)), &format!("Tab {n}"));
+        }
+        if has(tokens, &["naechster", "naechsten", "naechste", "naechstes", "weiter", "rechts"]) {
+            return keys(KeyCombo::ctrl(Key::Tab), "Nächster Tab");
+        }
+        if has(tokens, &["vorheriger", "vorherigen", "vorherige", "voriger", "vorigen", "vorige", "zurueck", "links"]) {
+            return keys(KeyCombo::new(true, true, false, Key::Tab), "Vorheriger Tab");
+        }
+        if has_prefix(tokens, "schliess") {
+            return keys(KeyCombo::ctrl(Key::Letter('w')), "Tab schließen");
+        }
+        if has_prefix(tokens, "neu") || has_prefix(tokens, "oeffn") {
+            return keys(KeyCombo::ctrl(Key::Letter('t')), "Neuer Tab");
+        }
+        return None;
+    }
+
+    if has(tokens, &["adressleiste", "adresszeile", "adressfeld"]) {
+        return keys(KeyCombo::ctrl(Key::Letter('l')), "Adressleiste");
+    }
+    if has(tokens, &["aktualisieren"]) || (has(tokens, &["laden"]) && has_prefix(tokens, "neu")) {
+        return keys(KeyCombo::key(Key::F(5)), "Seite neu laden");
+    }
+    if has(tokens, &["seite"]) {
+        if has(tokens, &["runter", "unten", "ab"]) {
+            return keys(KeyCombo::key(Key::PageDown), "Seite runter");
+        }
+        if has(tokens, &["hoch", "oben", "rauf", "auf"]) {
+            return keys(KeyCombo::key(Key::PageUp), "Seite hoch");
+        }
+    }
+    if has(tokens, &["pfeil"]) && !words.first().is_some_and(|w| is_modifier_word(w)) {
+        let arrow = words.iter().find_map(|t| match *t {
+            "hoch" | "rauf" | "oben" => Some((Key::Up, "Pfeil hoch")),
+            "runter" | "unten" => Some((Key::Down, "Pfeil runter")),
+            "links" => Some((Key::Left, "Pfeil links")),
+            "rechts" => Some((Key::Right, "Pfeil rechts")),
+            _ => None,
+        });
+        if let Some((key, label)) = arrow {
+            return keys(KeyCombo::key(key), label);
+        }
+    }
+
+    // Textfelder wechseln: „nächstes Feld“ (Tab), „vorheriges Feld“ (Umschalt+Tab).
+    if has(tokens, &["feld", "textfeld", "eingabefeld"]) {
+        if has(tokens, &["naechstes", "naechste", "naechsten", "weiter"]) {
+            return keys(KeyCombo::key(Key::Tab), "Nächstes Feld");
+        }
+        if has(tokens, &["vorheriges", "voriges", "vorherige", "vorige", "zurueck"]) {
+            return keys(KeyCombo::new(false, true, false, Key::Tab), "Vorheriges Feld");
+        }
+    }
+    // Cursor bewegen: „Cursor ans Ende“, „Cursor drei Zeichen nach links“.
+    if let Some(nav) = cursor_move(tokens) {
+        return Some(Command::MoveCursor(nav));
+    }
+    let deleting = has_prefix(tokens, "loesch") || has_prefix(tokens, "entfern");
+    // Zeile löschen.
+    if deleting && has(tokens, &["zeile", "zeilen"]) {
+        return Some(Command::DeleteLine);
+    }
+    // Die nächsten Wörter rechts vom Cursor löschen: „lösche die nächsten zwei Wörter“.
+    if deleting
+        && tokens.iter().any(|t| t.starts_with("wort") || t.starts_with("woert"))
+        && has(tokens, &["naechsten", "naechste", "naechstes", "folgenden", "folgende", "folgendes"])
+    {
+        let count = tokens.iter().find_map(|t| number_word(t)).unwrap_or(1);
+        return Some(Command::DeleteNextWords(count.clamp(1, 50)));
+    }
+    // Wörter löschen: „Wort löschen“, „die letzten drei Wörter löschen“.
+    if (has_prefix(tokens, "loesch") || has_prefix(tokens, "entfern"))
+        && tokens.iter().any(|t| t.starts_with("wort") || t.starts_with("woert"))
+    {
+        let count = tokens.iter().find_map(|t| number_word(t)).unwrap_or(1);
+        return Some(Command::DeleteWords(count.clamp(1, 50)));
+    }
+    // Text im aktuellen Feld ganz löschen.
+    if has_prefix(tokens, "loesch") || has_prefix(tokens, "entfern") || has_prefix(tokens, "leer") {
+        let whole = has(tokens, &["text", "alles", "feld", "textfeld", "eingabefeld", "inhalt"]);
+        let part = has(tokens, &["zeichen", "wort", "buchstabe", "buchstaben"]);
+        if whole && !part {
+            return Some(Command::ClearText);
+        }
+    }
+
+    // Feste Wendungen (ohne Füllwörter genau diese Wörter).
+    const PHRASES: &[(&[&str], KeyCombo, &str)] = &[
+        (&["enter"], KeyCombo::key(Key::Enter), "Enter"),
+        (&["eingabe"], KeyCombo::key(Key::Enter), "Enter"),
+        (&["eingabetaste"], KeyCombo::key(Key::Enter), "Enter"),
+        (&["bestaetigen"], KeyCombo::key(Key::Enter), "Enter"),
+        (&["escape"], KeyCombo::key(Key::Escape), "Esc"),
+        (&["esc"], KeyCombo::key(Key::Escape), "Esc"),
+        (&["abbrechen"], KeyCombo::key(Key::Escape), "Esc"),
+        (&["abbruch"], KeyCombo::key(Key::Escape), "Esc"),
+        (&["kopieren"], KeyCombo::ctrl(Key::Letter('c')), "Kopieren"),
+        (&["kopiere"], KeyCombo::ctrl(Key::Letter('c')), "Kopieren"),
+        (&["einfuegen"], KeyCombo::ctrl(Key::Letter('v')), "Einfügen"),
+        (&["fuege", "ein"], KeyCombo::ctrl(Key::Letter('v')), "Einfügen"),
+        (&["ausschneiden"], KeyCombo::ctrl(Key::Letter('x')), "Ausschneiden"),
+        (&["schneide", "aus"], KeyCombo::ctrl(Key::Letter('x')), "Ausschneiden"),
+        (&["alles", "markieren"], KeyCombo::ctrl(Key::Letter('a')), "Alles markieren"),
+        (&["markiere", "alles"], KeyCombo::ctrl(Key::Letter('a')), "Alles markieren"),
+        (&["alles", "auswaehlen"], KeyCombo::ctrl(Key::Letter('a')), "Alles markieren"),
+        (&["waehle", "alles", "aus"], KeyCombo::ctrl(Key::Letter('a')), "Alles markieren"),
+        (&["rueckgaengig"], KeyCombo::ctrl(Key::Letter('z')), "Rückgängig"),
+        (&["mach", "rueckgaengig"], KeyCombo::ctrl(Key::Letter('z')), "Rückgängig"),
+        (&["wiederherstellen"], KeyCombo::ctrl(Key::Letter('y')), "Wiederherstellen"),
+        (&["speichern"], KeyCombo::ctrl(Key::Letter('s')), "Speichern"),
+        (&["entf"], KeyCombo::key(Key::Delete), "Entf"),
+        (&["delete"], KeyCombo::key(Key::Delete), "Entf"),
+        (&["backspace"], KeyCombo::key(Key::Backspace), "Rücktaste"),
+        (&["rueck"], KeyCombo::key(Key::Backspace), "Rücktaste"),
+        (&["ruecktaste"], KeyCombo::key(Key::Backspace), "Rücktaste"),
+        (&["zeichen", "loeschen"], KeyCombo::key(Key::Backspace), "Zeichen gelöscht"),
+        (&["letztes", "zeichen", "loeschen"], KeyCombo::key(Key::Backspace), "Zeichen gelöscht"),
+        (&["leertaste"], KeyCombo::key(Key::Space), "Leertaste"),
+        (&["leerzeichen"], KeyCombo::key(Key::Space), "Leertaste"),
+        (&["neue", "zeile"], KeyCombo::key(Key::Enter), "Neue Zeile"),
+        (&["zeilenumbruch"], KeyCombo::key(Key::Enter), "Neue Zeile"),
+    ];
+    for (phrase, combo, label) in PHRASES {
+        if words.as_slice() == *phrase {
+            return keys(*combo, label);
+        }
+    }
+
+    // Gesprochene Kombination: „Strg C“, „Strg Umschalt T“, „Alt Pfeil links“ (Zusatztaste zuerst).
+    if words.first().is_some_and(|w| is_modifier_word(w)) {
+        let spoken: Vec<&str> = words.iter().copied().filter(|w| *w != "pfeil").collect();
+        if let Some(combo) = combo_from_words(&spoken) {
+            return keys(combo, &combo.label());
+        }
+    }
+    // „drücke Enter“, „drücke F5“, sonst ein eigenes Tastenkürzel „drücke Equalizer“.
+    if pressing && !words.is_empty() {
+        if words.len() == 1 {
+            if let Some(key) = key_from_word(words[0]) {
+                let combo = KeyCombo::key(key);
+                return keys(combo, &combo.label());
+            }
+        }
+        return Some(Command::CustomKeys(words.join(" ")));
+    }
+    None
 }
 
 /// „Kellerlicht aus“, „schalte Flur an“: ein Ein-/Aus-Wort plus eine Bezeichnung.
@@ -605,8 +1200,35 @@ fn light_command(tokens: &[&str]) -> Option<Command> {
     (!target.is_empty()).then(|| Command::Light { target: target.join(" "), on })
 }
 
+/// Wörter für „zum Desktop“ (Win+D): Startseite, Startbildschirm, Desktop, Arbeitsfläche …
+const HOME_WORDS: &[&str] = &[
+    "startseite", "startbildschirm", "home", "homescreen", "hauptbildschirm", "desktop", "arbeitsflaeche",
+    "schreibtisch",
+];
+
 const OPEN_VERBS: &[&str] = &["oeffne", "oeffnen", "oeffnet", "starte", "starten", "start", "launch", "open"];
 const FILLERS: &[&str] = &["die", "den", "das", "dem", "app", "anwendung", "applikation", "programm", "bitte", "mal"];
+
+/// „wechsle zu Firefox“ -> `Some("firefox")`. Verb (wechsle, gehe) plus zu/auf/zum und ein Name.
+fn switch_window_name(tokens: &[&str]) -> Option<String> {
+    const VERBS: &[&str] = &["wechsle", "wechseln", "gehe", "geh", "springe", "wechsel"];
+    const PREPOSITIONS: &[&str] = &["zu", "zum", "zur", "auf"];
+    let first = tokens.first()?;
+    if !VERBS.contains(first) {
+        return None;
+    }
+    let preposition = tokens.iter().position(|t| PREPOSITIONS.contains(t))?;
+    let name: Vec<&str> = tokens[preposition + 1..]
+        .iter()
+        .copied()
+        .filter(|t| !FILLERS.contains(t) && !matches!(*t, "fenster" | "programm"))
+        .collect();
+    // „gehe zum Desktop“ ist Win+D, kein Fenster namens Desktop.
+    if name.len() == 1 && HOME_WORDS.contains(&name[0]) {
+        return None;
+    }
+    (!name.is_empty()).then(|| name.join(" "))
+}
 
 /// „App schließen“ -> `Some(None)`, „Aimp schließen“ -> `Some(Some("aimp"))`, sonst `None`.
 fn close_app_name(tokens: &[&str]) -> Option<Option<String>> {
@@ -746,6 +1368,311 @@ mod tests {
         parse_commands(text).commands
     }
 
+    fn key(text: &str) -> Option<(KeyCombo, String)> {
+        match cmds(text).as_slice() {
+            [Command::Keys { combo, label }] => Some((*combo, label.clone())),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn fixed_key_phrases() {
+        assert_eq!(key("Enter"), Some((KeyCombo::key(Key::Enter), "Enter".into())));
+        assert_eq!(key("bestätigen").unwrap().0, KeyCombo::key(Key::Enter));
+        assert_eq!(key("kopieren").unwrap().0, KeyCombo::ctrl(Key::Letter('c')));
+        assert_eq!(key("einfügen").unwrap().0, KeyCombo::ctrl(Key::Letter('v')));
+        assert_eq!(key("füge das ein").unwrap().0, KeyCombo::ctrl(Key::Letter('v')));
+        assert_eq!(key("ausschneiden").unwrap().0, KeyCombo::ctrl(Key::Letter('x')));
+        assert_eq!(key("alles markieren").unwrap().0, KeyCombo::ctrl(Key::Letter('a')));
+        assert_eq!(key("markiere alles").unwrap().0, KeyCombo::ctrl(Key::Letter('a')));
+        assert_eq!(key("rückgängig").unwrap().0, KeyCombo::ctrl(Key::Letter('z')));
+        assert_eq!(key("speichern").unwrap().0, KeyCombo::ctrl(Key::Letter('s')));
+        assert_eq!(key("Escape").unwrap().0, KeyCombo::key(Key::Escape));
+        assert_eq!(key("abbrechen").unwrap().0, KeyCombo::key(Key::Escape));
+        assert_eq!(key("Seite neu laden").unwrap().0, KeyCombo::key(Key::F(5)));
+        assert_eq!(key("zur Adressleiste").unwrap().0, KeyCombo::ctrl(Key::Letter('l')));
+    }
+
+    #[test]
+    fn tabs_and_arrows() {
+        assert_eq!(key("nächster Tab").unwrap().0, KeyCombo::ctrl(Key::Tab));
+        assert_eq!(key("nächster Reiter").unwrap().0, KeyCombo::ctrl(Key::Tab));
+        assert_eq!(key("vorheriger Tab").unwrap().0, KeyCombo::new(true, true, false, Key::Tab));
+        assert_eq!(key("Tab drei").unwrap().0, KeyCombo::ctrl(Key::Digit(3)));
+        assert_eq!(key("Tab 5").unwrap().0, KeyCombo::ctrl(Key::Digit(5)));
+        assert_eq!(key("neuer Tab").unwrap().0, KeyCombo::ctrl(Key::Letter('t')));
+        assert_eq!(key("Tab schließen").unwrap().0, KeyCombo::ctrl(Key::Letter('w')));
+        assert_eq!(key("Tab Taste").unwrap().0, KeyCombo::key(Key::Tab));
+        assert_eq!(key("Pfeil runter").unwrap().0, KeyCombo::key(Key::Down));
+        assert_eq!(key("Pfeil links").unwrap().0, KeyCombo::key(Key::Left));
+        assert_eq!(key("Seite runter").unwrap().0, KeyCombo::key(Key::PageDown));
+        assert_eq!(key("Seite hoch").unwrap().0, KeyCombo::key(Key::PageUp));
+    }
+
+    #[test]
+    fn spoken_combinations_and_press_verb() {
+        assert_eq!(key("Strg C"), Some((KeyCombo::ctrl(Key::Letter('c')), "Strg+C".into())));
+        assert_eq!(key("Strg+V").unwrap().0, KeyCombo::ctrl(Key::Letter('v')));
+        assert_eq!(key("Strg Umschalt T").unwrap().0, KeyCombo::new(true, true, false, Key::Letter('t')));
+        assert_eq!(key("Alt Pfeil links").unwrap().0, KeyCombo::new(false, false, true, Key::Left));
+        assert_eq!(key("drücke Enter").unwrap().0, KeyCombo::key(Key::Enter));
+        assert_eq!(key("drücke F5").unwrap().0, KeyCombo::key(Key::F(5)));
+        assert_eq!(cmds("drücke Equalizer"), vec![CustomKeys("equalizer".into())]);
+    }
+
+    #[test]
+    fn existing_words_keep_their_meaning() {
+        assert_eq!(cmds("nächstes Fenster"), vec![NextWindow]);
+        assert_eq!(cmds("nächstes Lied"), vec![MusicNext]);
+        assert_eq!(cmds("zurück"), vec![Back]);
+        assert_eq!(cmds("Timer abbrechen"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("Firefox schließen"), vec![CloseApp(Some("firefox".into()))]);
+        assert_eq!(cmds("öffne Rechner"), vec![OpenApp("rechner".into())]);
+    }
+
+    #[test]
+    fn scrolling() {
+        assert_eq!(cmds("scrolle nach unten"), vec![Scroll { down: true, amount: ScrollAmount::Normal }]);
+        assert_eq!(cmds("scrolle nach oben"), vec![Scroll { down: false, amount: ScrollAmount::Normal }]);
+        assert_eq!(cmds("scroll runter"), vec![Scroll { down: true, amount: ScrollAmount::Normal }]);
+        assert_eq!(cmds("scrolle ganz nach oben"), vec![Scroll { down: false, amount: ScrollAmount::Edge }]);
+        assert_eq!(cmds("scrolle etwas nach unten"), vec![Scroll { down: true, amount: ScrollAmount::Small }]);
+        assert_eq!(cmds("scrolle weit nach unten"), vec![Scroll { down: true, amount: ScrollAmount::Large }]);
+        assert_eq!(cmds("scrolle"), vec![Scroll { down: true, amount: ScrollAmount::Normal }]);
+    }
+
+    fn search(query: &str, browser: Option<&str>) -> Command {
+        Search { query: query.into(), browser: browser.map(Into::into) }
+    }
+
+    #[test]
+    fn searching() {
+        assert_eq!(cmds("suche in Firefox nach Wetter in Berlin"), vec![search("Wetter in Berlin", Some("firefox"))]);
+        assert_eq!(cmds("Suche nach Äpfeln und Birnen"), vec![search("Äpfeln und Birnen", None)]);
+        assert_eq!(cmds("suche im Internet nach Katzen."), vec![search("Katzen", None)]);
+        assert_eq!(cmds("suche bei Chrome nach Größe von Hunden"), vec![search("Größe von Hunden", Some("chrome"))]);
+        assert_eq!(cmds("suche nach Katzen in Firefox"), vec![search("Katzen", Some("firefox"))]);
+        assert_eq!(
+            cmds("öffne Rechner und suche nach Katzen"),
+            vec![OpenApp("rechner".into()), search("Katzen", None)]
+        );
+        assert!(cmds("suche in Firefox nach").is_empty(), "ohne Suchbegriff kein Befehl");
+        assert_eq!(cmds("suche Wetter morgen"), vec![search("Wetter morgen", None)]);
+    }
+
+    fn auth_cfg(phrase: &str) -> RouteConfig {
+        RouteConfig {
+            commands_enabled: true,
+            keyword_enabled: true,
+            keywords: kw(&["Computer"]),
+            devices: vec!["Stehlampe".to_string(), "Flur".to_string()],
+            auth_phrase: (!phrase.is_empty()).then(|| phrase.to_string()),
+        }
+    }
+
+    fn routed(text: &str, forced: bool, phrase: &str) -> Route {
+        route(text, forced, &auth_cfg(phrase))
+    }
+
+    #[test]
+    fn the_authorization_phrase_marks_light_commands_as_authorized() {
+        let ok = vec![LightAuthorized { target: "stehlampe".into(), on: true }];
+        assert_eq!(routed("Computer Ebene 10 Autorisation Stehlampe an", false, "Ebene 10 Autorisation"), Route::Commands(ok.clone()));
+        assert_eq!(routed("Ebene 10 Autorisation Stehlampe an", true, "Ebene 10 Autorisation"), Route::Commands(ok.clone()));
+        // Zehn als Wort oder Ziffer, Satzzeichen und Groß-/Kleinschreibung egal.
+        assert_eq!(routed("Computer, Ebene zehn, Autorisation. Stehlampe an", false, "Ebene 10 Autorisation"), Route::Commands(ok.clone()));
+        assert_eq!(routed("ebene 10 autorisation, dann Stehlampe an", true, "Ebene 10 Autorisation"), Route::Commands(ok.clone()));
+        // Die Phrase darf auch hinter dem Befehl stehen.
+        assert_eq!(routed("Stehlampe an Ebene 10 Autorisation", true, "Ebene 10 Autorisation"), Route::Commands(ok.clone()));
+        // Andere Befehle im selben Satz bleiben normal.
+        assert_eq!(
+            routed("Ebene 10 Autorisation Stehlampe an und leiser", true, "Ebene 10 Autorisation"),
+            Route::Commands(vec![LightAuthorized { target: "stehlampe".into(), on: true }, VolumeDown])
+        );
+    }
+
+    #[test]
+    fn without_the_phrase_lights_stay_unauthorized() {
+        let plain = vec![Light { target: "stehlampe".into(), on: true }];
+        assert_eq!(routed("Computer Stehlampe an", false, "Ebene 10 Autorisation"), Route::Commands(plain.clone()));
+        assert_eq!(routed("Stehlampe an", true, "Ebene 10 Autorisation"), Route::Commands(plain.clone()));
+        // Falsche Zahl oder unvollständige Phrase gelten nicht.
+        assert_eq!(routed("Ebene 9 Autorisation Stehlampe an", true, "Ebene 10 Autorisation"), Route::Commands(vec![Light { target: "ebene 9 autorisation stehlampe".into(), on: true }]));
+        assert_eq!(routed("Ebene 10 Stehlampe an", true, "Ebene 10 Autorisation"), Route::Commands(vec![Light { target: "ebene 10 stehlampe".into(), on: true }]));
+        // Ohne eingestellte Phrase gibt es nie eine Freigabe, auch wenn jemand „Autorisation“ sagt.
+        assert_eq!(routed("Ebene 10 Autorisation Stehlampe an", true, ""), Route::Commands(vec![Light { target: "ebene 10 autorisation stehlampe".into(), on: true }]));
+    }
+
+    #[test]
+    fn the_phrase_alone_is_not_a_command_and_does_not_leak_into_dictation() {
+        assert_eq!(routed("Ebene 10 Autorisation", true, "Ebene 10 Autorisation"), Route::NotUnderstood("Ebene 10 Autorisation".into()));
+        // Ohne Befehlsmodus und ohne Schlüsselwort bleibt alles Diktat.
+        assert_eq!(routed("Ebene 10 Autorisation Stehlampe an", false, "Ebene 10 Autorisation"), Route::Dictation);
+    }
+
+    #[test]
+    fn desktop_synonyms_mean_win_d() {
+        for text in [
+            "gehe zum Desktop",
+            "gehe zum Startbildschirm",
+            "Desktop aufrufen",
+            "zeige den Desktop",
+            "Desktop anzeigen",
+            "öffne den Desktop",
+            "zur Arbeitsfläche",
+            "Startseite",
+        ] {
+            assert_eq!(cmds(text), vec![Home], "{text}");
+        }
+        assert_eq!(cmds("wechsle zu Home Assistant"), vec![SwitchWindow("home assistant".into())]);
+        assert_eq!(cmds("wechsle zu Firefox"), vec![SwitchWindow("firefox".into())]);
+    }
+
+    #[test]
+    fn start_menu_and_its_search() {
+        assert_eq!(cmds("Startmenü"), vec![StartMenu]);
+        assert_eq!(cmds("öffne das Startmenü"), vec![StartMenu]);
+        assert_eq!(cmds("Start Menü öffnen"), vec![StartMenu]);
+        assert_eq!(cmds("suche im Startmenü nach Rechner"), vec![StartSearch("Rechner".into())]);
+        assert_eq!(cmds("Suche im Start Menü nach Äpfeln und Birnen"), vec![StartSearch("Äpfeln und Birnen".into())]);
+        assert_eq!(cmds("suche im Startmenü Notepad"), vec![StartSearch("Notepad".into())]);
+        assert_eq!(cmds("suche in Firefox nach Katzen"), vec![search("Katzen", Some("firefox"))]);
+        assert!(!supported_on_android(&StartMenu));
+        assert!(!supported_on_android(&StartSearch("x".into())));
+        assert_eq!(StartSearch("Rechner".into()).describe(None), "Startmenü: Rechner");
+    }
+
+    #[test]
+    fn deleting_all_timers_and_alarms() {
+        assert_eq!(cmds("alle Wecker löschen"), vec![AlarmDeleteAll]);
+        assert_eq!(cmds("lösche alle Wecker"), vec![AlarmDeleteAll]);
+        assert_eq!(cmds("alle Timer löschen"), vec![TimerDeleteAll]);
+        assert_eq!(cmds("alle Timer und alle Wecker löschen"), vec![ScheduleClear]);
+        assert_eq!(cmds("lösche alle Timer und Wecker"), vec![ScheduleClear]);
+        assert_eq!(cmds("alles Timer und Wecker löschen"), vec![ScheduleClear]);
+        assert_eq!(cmds("Wecker löschen"), vec![AlarmStop { delete: true }]);
+        assert!(!supported_on_android(&ScheduleClear));
+    }
+
+    #[test]
+    fn text_editing_keys() {
+        assert_eq!(cmds("Text löschen"), vec![ClearText]);
+        assert_eq!(cmds("den ganzen Text löschen"), vec![ClearText]);
+        assert_eq!(cmds("alles löschen"), vec![ClearText]);
+        assert_eq!(key("Entf").unwrap().0, KeyCombo::key(Key::Delete));
+        assert_eq!(key("Backspace").unwrap().0, KeyCombo::key(Key::Backspace));
+        assert_eq!(key("Rücktaste").unwrap().0, KeyCombo::key(Key::Backspace));
+        assert_eq!(key("Zeichen löschen").unwrap().0, KeyCombo::key(Key::Backspace));
+        assert_eq!(cmds("Wort löschen"), vec![DeleteWords(1)]);
+        assert_eq!(cmds("die letzten drei Wörter löschen"), vec![DeleteWords(3)]);
+        assert_eq!(cmds("letzte 5 Wörter löschen"), vec![DeleteWords(5)]);
+        assert_eq!(cmds("letztes Wort löschen"), vec![DeleteWords(1)]);
+        assert_eq!(cmds("lösche die letzten zwei Wörter"), vec![DeleteWords(2)]);
+        assert_eq!(cmds("letzte 500 Wörter löschen"), vec![DeleteWords(50)], "gedeckelt");
+        assert_eq!(DeleteWords(3).describe(None), "3 Wörter gelöscht");
+        assert_eq!(key("Leertaste").unwrap().0, KeyCombo::key(Key::Space));
+        assert_eq!(key("neue Zeile").unwrap().0, KeyCombo::key(Key::Enter));
+        // Bestehende Löschbefehle bleiben.
+        assert_eq!(cmds("Timer löschen"), vec![TimerStop { delete: true }]);
+        assert_eq!(cmds("alle Timer löschen"), vec![TimerDeleteAll]);
+    }
+
+    #[test]
+    fn cursor_movement_commands() {
+        assert_eq!(cmds("Cursor ans Ende"), vec![MoveCursor(TextNav::TextEnd)]);
+        assert_eq!(cmds("Cursor an das Ende"), vec![MoveCursor(TextNav::TextEnd)]);
+        assert_eq!(cmds("Cursor an den Anfang"), vec![MoveCursor(TextNav::TextStart)]);
+        assert_eq!(cmds("Cursor zum Anfang"), vec![MoveCursor(TextNav::TextStart)]);
+        assert_eq!(cmds("Zeilenende"), vec![MoveCursor(TextNav::LineEnd)]);
+        assert_eq!(cmds("Cursor ans Zeilenende"), vec![MoveCursor(TextNav::LineEnd)]);
+        assert_eq!(cmds("Zeilenanfang"), vec![MoveCursor(TextNav::LineStart)]);
+        assert_eq!(cmds("Gehe Cursor drei Zeichen nach links"), vec![MoveCursor(TextNav::Chars(-3))]);
+        assert_eq!(cmds("Cursor 5 Zeichen nach rechts"), vec![MoveCursor(TextNav::Chars(5))]);
+        assert_eq!(cmds("gehe ein Zeichen nach links"), vec![MoveCursor(TextNav::Chars(-1))]);
+        assert_eq!(cmds("Cursor nach rechts"), vec![MoveCursor(TextNav::Chars(1))]);
+        assert_eq!(cmds("Cursor 1000 Zeichen nach links"), vec![MoveCursor(TextNav::Chars(-200))], "gedeckelt");
+        assert_eq!(MoveCursor(TextNav::Chars(-3)).describe(None), "Cursor 3 links");
+        assert_eq!(MoveCursor(TextNav::TextEnd).describe(None), "Cursor am Ende");
+        // Nicht verwechseln:
+        assert_eq!(cmds("zurück"), vec![Back]);
+        assert_eq!(key("Pfeil links").unwrap().0, KeyCombo::key(Key::Left));
+    }
+
+    #[test]
+    fn deleting_lines_and_the_next_words() {
+        assert_eq!(cmds("lösche Zeile"), vec![DeleteLine]);
+        assert_eq!(cmds("Zeile löschen"), vec![DeleteLine]);
+        assert_eq!(cmds("die Zeile löschen"), vec![DeleteLine]);
+        assert_eq!(cmds("lösche die nächsten zwei Wörter"), vec![DeleteNextWords(2)]);
+        assert_eq!(cmds("nächstes Wort löschen"), vec![DeleteNextWords(1)]);
+        assert_eq!(cmds("lösche die nächsten 4 Wörter"), vec![DeleteNextWords(4)]);
+        assert_eq!(cmds("die nächsten drei Wörter löschen"), vec![DeleteNextWords(3)]);
+        // Die letzten Wörter (links vom Cursor) bleiben wie sie waren.
+        assert_eq!(cmds("die letzten drei Wörter löschen"), vec![DeleteWords(3)]);
+        assert_eq!(cmds("neue Zeile"), vec![Keys { combo: KeyCombo::key(Key::Enter), label: "Neue Zeile".into() }]);
+        assert_eq!(DeleteLine.describe(None), "Zeile gelöscht");
+        assert_eq!(DeleteNextWords(2).describe(None), "Nächste 2 Wörter gelöscht");
+        assert!(supported_on_android(&DeleteLine));
+        assert!(supported_on_android(&MoveCursor(TextNav::TextEnd)));
+        assert!(supported_on_android(&DeleteNextWords(1)));
+    }
+
+    #[test]
+    fn switching_the_text_field() {
+        assert_eq!(key("nächstes Feld").unwrap().0, KeyCombo::key(Key::Tab));
+        assert_eq!(key("nächstes Textfeld").unwrap().0, KeyCombo::key(Key::Tab));
+        assert_eq!(key("vorheriges Feld").unwrap().0, KeyCombo::new(false, true, false, Key::Tab));
+        assert_eq!(key("voriges Textfeld").unwrap().0, KeyCombo::new(false, true, false, Key::Tab));
+    }
+
+    #[test]
+    fn search_without_the_word_nach() {
+        assert_eq!(cmds("suche in Firefox Shelly"), vec![search("Shelly", Some("firefox"))]);
+        assert_eq!(cmds("Suche bei Chrome Wetter morgen."), vec![search("Wetter morgen", Some("chrome"))]);
+        assert_eq!(cmds("suche in Berlin Wetter"), vec![search("in Berlin Wetter", None)]);
+        assert_eq!(search("Shelly", Some("firefox")).describe(None), "Suche in Firefox: Shelly");
+    }
+
+    fn topic(text: &str) -> Option<&'static str> {
+        match cmds(text).as_slice() {
+            [SettingsTopic { uri, .. }] => Some(*uri),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn settings_topic_pages() {
+        assert_eq!(topic("öffne Windows Update"), Some("ms-settings:windowsupdate"));
+        assert_eq!(topic("öffne Einstellungen Windows Update"), Some("ms-settings:windowsupdate"));
+        assert_eq!(topic("Updates"), Some("ms-settings:windowsupdate"));
+        assert_eq!(topic("Einstellungen Bildschirm"), Some("ms-settings:display"));
+        assert_eq!(topic("öffne die Soundeinstellungen"), Some("ms-settings:sound"));
+        assert_eq!(topic("Datenschutz Einstellungen"), Some("ms-settings:privacy"));
+        assert_eq!(topic("öffne die Einstellungen für Apps"), Some("ms-settings:appsfeatures"));
+        assert_eq!(topic("Energiespar Einstellungen"), None, "unbekannt bleibt allgemein");
+        assert_eq!(cmds("öffne Einstellungen"), vec![OpenSettings(SettingsPage::General)]);
+        assert_eq!(cmds("WLAN Einstellungen"), vec![OpenSettings(SettingsPage::Wifi)]);
+        assert_eq!(cmds("Bluetooth-Einstellungen"), vec![OpenSettings(SettingsPage::Bluetooth)]);
+        assert_eq!(cmds("öffne Rechner"), vec![OpenApp("rechner".into())]);
+        assert!(supported_on_android(&SettingsTopic { uri: "ms-settings:display", label: "Anzeige" }), "auf Android öffnen sich die allgemeinen Einstellungen");
+    }
+
+    #[test]
+    fn new_commands_are_windows_only() {
+        assert!(supported_on_windows(&search("x", None)));
+        // Auf Android gibt es Textbearbeitung, Scrollen und die Suche, aber keine Tastenkürzel.
+        assert!(supported_on_android(&search("x", None)));
+        assert!(supported_on_android(&Scroll { down: true, amount: ScrollAmount::Normal }));
+        assert!(supported_on_android(&ClearText));
+        assert!(supported_on_android(&DeleteWords(2)));
+        assert!(supported_on_android(&Keys { combo: KeyCombo::ctrl(Key::Letter('c')), label: "Kopieren".into() }));
+        assert!(supported_on_android(&Keys { combo: KeyCombo::key(Key::Enter), label: "Enter".into() }));
+        assert!(!supported_on_android(&Keys { combo: KeyCombo::ctrl(Key::Tab), label: "Nächster Tab".into() }));
+        assert!(!supported_on_android(&Keys { combo: KeyCombo::key(Key::Escape), label: "Esc".into() }));
+        assert!(!supported_on_android(&CustomKeys("x".into())));
+        assert_eq!(search("Katzen", None).describe(None), "Suche: Katzen");
+    }
+
     fn kw(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
     }
@@ -756,6 +1683,7 @@ mod tests {
             keyword_enabled: true,
             keywords: kw(&["Computer"]),
             devices: Vec::new(),
+            auth_phrase: None,
         }
     }
 
@@ -892,6 +1820,9 @@ mod tests {
     fn power_menu_with_schalte_aus() {
         assert_eq!(cmds("Schalte Handy aus"), vec![PowerMenu]);
         assert_eq!(cmds("schalte das Smartphone aus"), vec![PowerMenu]);
+        assert_eq!(cmds("Schalte den Rechner aus"), vec![PowerMenu]);
+        assert_eq!(cmds("PC ausschalten"), vec![PowerMenu]);
+        assert_eq!(cmds("Rechner herunterfahren"), vec![PowerMenu]);
         assert_eq!(cmds("Schalte die Taschenlampe aus"), vec![Torch(Switch::Off)]);
     }
 
@@ -916,6 +1847,34 @@ mod tests {
     }
 
     #[test]
+    fn switch_window_commands() {
+        assert_eq!(cmds("wechsle zu Firefox"), vec![SwitchWindow("firefox".into())]);
+        assert_eq!(cmds("gehe zu Blue Mail"), vec![SwitchWindow("blue mail".into())]);
+        assert_eq!(cmds("wechsle auf den Editor"), vec![SwitchWindow("editor".into())]);
+        assert_eq!(cmds("wechsle zum Fenster Explorer"), vec![SwitchWindow("explorer".into())]);
+        assert_eq!(cmds("nächstes Fenster"), vec![NextWindow]);
+        assert_eq!(cmds("Fenster wechseln"), vec![NextWindow]);
+        assert_eq!(cmds("nächstes Lied"), vec![MusicNext]);
+        assert_eq!(cmds("öffne Aimp"), vec![OpenApp("aimp".into())]);
+    }
+
+    #[test]
+    fn describe_window_commands() {
+        assert_eq!(SwitchWindow("firefox".into()).describe(None), "Wechsle zu firefox");
+        assert_eq!(NextWindow.describe(None), "Nächstes Fenster");
+    }
+
+    #[test]
+    fn platform_support() {
+        assert!(!supported_on_windows(&Torch(Switch::On)));
+        assert!(supported_on_windows(&Home));
+        assert!(supported_on_windows(&SwitchWindow("x".into())));
+        assert!(supported_on_android(&Torch(Switch::On)));
+        assert!(!supported_on_android(&NextWindow));
+        assert!(!supported_on_android(&SwitchWindow("x".into())));
+    }
+
+    #[test]
     fn timer_pause_resume_and_delete_all() {
         assert_eq!(cmds("Timer pausieren"), vec![TimerStop { delete: false }]);
         assert_eq!(cmds("pausiere den Timer"), vec![TimerStop { delete: false }]);
@@ -934,6 +1893,13 @@ mod tests {
         assert_eq!(cmds("Wann ist der nächste Wecker"), vec![NextAlarm]);
         assert_eq!(cmds("Welche Wecker habe ich"), vec![ShowAlarms]);
         assert_eq!(cmds("zeige meine Wecker"), vec![ShowAlarms]);
+    }
+
+    #[test]
+    fn alarm_list_as_a_single_word() {
+        assert_eq!(cmds("Weckerliste"), vec![ShowAlarms]);
+        assert_eq!(cmds("Weckerliste öffnen"), vec![ShowAlarms]);
+        assert_eq!(cmds("zeige die Timerliste"), vec![ShowAlarms]);
     }
 
     #[test]
@@ -990,6 +1956,44 @@ mod tests {
         assert_eq!(
             cmds("Flur an und Keller aus"),
             vec![Light { target: "flur".into(), on: true }, Light { target: "keller".into(), on: false }]
+        );
+    }
+
+    fn sockets() -> Vec<String> {
+        ["Gästezimmer TV", "TV", "Fernsehlampe", "Sideboard Büro", "Drucker Büro"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn tv_and_fernseher_are_synonyms_and_the_full_name_wins() {
+        let l = sockets();
+        assert_eq!(match_devices("tv", &l), vec![1], "„TV“ meint nur das Gerät TV");
+        assert_eq!(match_devices("fernseher", &l), vec![1], "Fernseher = TV");
+        assert_eq!(match_devices("gaestezimmer tv", &l), vec![0]);
+        assert_eq!(match_devices("gaestezimmer fernseher", &l), vec![0]);
+        assert_eq!(match_devices("fernsehlampe", &l), vec![2], "Fernsehlampe ist ein eigenes Gerät");
+        assert_eq!(match_devices("buero", &l), vec![3, 4], "ein gemeinsames Wort trifft beide");
+        assert_eq!(match_devices("sideboard", &l), vec![3]);
+        assert_eq!(match_devices("drucker buero", &l), vec![4]);
+        assert_eq!(match_devices("alle lichter", &l), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn spoken_tv_commands_reach_the_right_device() {
+        let cfg = RouteConfig {
+            commands_enabled: true,
+            keyword_enabled: true,
+            keywords: kw(&["Computer"]),
+            devices: sockets(),
+            auth_phrase: Some("Ebene 10 Autorisation".into()),
+        };
+        let go = |text: &str| route(text, true, &cfg);
+        assert_eq!(go("Fernseher aus"), Route::Commands(vec![Light { target: "fernseher".into(), on: false }]));
+        assert_eq!(
+            go("Ebene 10 Autorisation Gästezimmer Fernseher an"),
+            Route::Commands(vec![LightAuthorized { target: "gaestezimmer fernseher".into(), on: true }])
         );
     }
 

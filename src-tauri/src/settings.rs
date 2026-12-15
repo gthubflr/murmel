@@ -707,7 +707,8 @@ fn default_sound_theme() -> SoundTheme {
 }
 
 fn default_theme() -> Theme {
-    Theme::System
+    // Murmel: dunkles Violett wie in der Android-App.
+    Theme::Dark
 }
 
 fn default_post_process_enabled() -> bool {
@@ -995,6 +996,16 @@ pub fn get_default_settings() -> AppSettings {
                 .to_string(),
             default_binding: default_post_process_shortcut.to_string(),
             current_binding: default_post_process_shortcut.to_string(),
+        },
+    );
+    bindings.insert(
+        "transcribe_command".to_string(),
+        ShortcutBinding {
+            id: "transcribe_command".to_string(),
+            name: "Voice command".to_string(),
+            description: "Speak a command; it is executed instead of typed.".to_string(),
+            default_binding: "ctrl+alt+m".to_string(),
+            current_binding: "ctrl+alt+m".to_string(),
         },
     );
     bindings.insert(
@@ -1472,8 +1483,11 @@ fn self_update_possible() -> bool {
 pub fn update_checks_forced_disabled() -> bool {
     use std::sync::OnceLock;
     static IS_UPDATER_DISABLED: OnceLock<bool> = OnceLock::new();
-    *IS_UPDATER_DISABLED
-        .get_or_init(|| utils::env_flag_enabled("HANDY_DISABLE_UPDATER") || !self_update_possible())
+    // Murmel Desktop hat keinen Auto-Update (kein Updater-Endpunkt, keine Signatur).
+    *IS_UPDATER_DISABLED.get_or_init(|| {
+        let _ = (utils::env_flag_enabled("HANDY_DISABLE_UPDATER"), self_update_possible());
+        true
+    })
 }
 
 /// Effective updater state: the user's stored preference, overridden to `false`

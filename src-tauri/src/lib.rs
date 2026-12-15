@@ -1,6 +1,16 @@
 mod actions;
 mod android_bridge;
 mod android_selftest;
+mod kasa;
+mod lights;
+mod schedule_api;
+mod selftest_log;
+#[cfg(windows)]
+mod shelly;
+#[cfg(windows)]
+mod timers;
+#[cfg(windows)]
+mod win_selftest;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod apple_intelligence;
 mod audio_feedback;
@@ -45,7 +55,11 @@ mod tray;
 mod tray_i18n;
 mod utils;
 mod backup;
+#[cfg(target_os = "android")]
+mod backend_android;
 mod voice_commands;
+#[cfg(windows)]
+mod win;
 pub mod webkit_renderer;
 
 pub use cli::CliArgs;
@@ -800,11 +814,18 @@ pub fn run(cli_args: CliArgs) {
             secure_input::get_secure_input_status,
             secure_input::run_keyboard_diagnostic,
             murmel_settings::get_murmel_settings,
+            murmel_settings::list_speech_voices,
+            schedule_api::list_schedule,
+            schedule_api::delete_schedule_item,
+            schedule_api::clear_schedule,
+            schedule_api::stop_ringing,
+            schedule_api::test_ring,
             murmel_settings::set_murmel_settings,
             android_bridge::android_status,
             android_bridge::android_request,
             android_bridge::android_overlay,
             android_bridge::android_feedback_test,
+            voice_commands::feedback_test,
             android_bridge::android_clock_apps,
             backup::export_backup,
             backup::import_backup,
@@ -870,6 +891,7 @@ pub fn run(cli_args: CliArgs) {
             commands::history::toggle_history_entry_saved,
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,
+            commands::history::clear_history,
             commands::history::retry_history_entry_transcription,
             commands::history::cancel_history_entry_transcription,
             commands::history::transcribe_file,
@@ -993,7 +1015,6 @@ pub fn run(cli_args: CliArgs) {
     #[cfg(not(target_os = "android"))]
     {
         builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
             .plugin(tauri_plugin_autostart::init(
                 MacosLauncher::LaunchAgent,
@@ -1177,6 +1198,15 @@ pub fn run(cli_args: CliArgs) {
 
             #[cfg(target_os = "android")]
             android_selftest::spawn_if_requested(&app_handle);
+
+            #[cfg(windows)]
+            {
+                win::bubble::create(&app_handle);
+                timers::start(&app_handle);
+                win::launch::warm_up();
+                #[cfg(feature = "selftest")]
+                win_selftest::spawn_if_requested(&app_handle);
+            }
 
             // Secure Input monitor (macOS): detects stuck secure input that
             // silently blocks keyed shortcuts, warns the user, and activates

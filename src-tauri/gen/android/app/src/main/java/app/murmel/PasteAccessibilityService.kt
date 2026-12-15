@@ -1,6 +1,9 @@
 package app.murmel
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import app.tauri.plugin.JSObject
 import android.accessibilityservice.InputMethod
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -38,6 +41,34 @@ class PasteAccessibilityService : AccessibilityService() {
         return NO_SERVICE
       }
       return service.insertInto(text, method)
+    }
+
+    private fun fail(message: String) = JSObject().put("ok", false).put("message", message)
+
+    private fun ok() = JSObject().put("ok", true)
+
+    /** Text und Auswahl des Eingabefelds mit Fokus (für die Textbefehle; Passwortfelder nie). */
+    fun fieldState(): JSObject {
+      val service = instance ?: return fail("Die Bedienungshilfe ist aus")
+      return service.readField()
+    }
+
+    /** Setzt Text und Auswahl des Eingabefelds mit Fokus. */
+    fun setField(text: String, start: Int, end: Int): JSObject {
+      val service = instance ?: return fail("Die Bedienungshilfe ist aus")
+      return service.writeField(text, start, end)
+    }
+
+    /** Kopieren, Ausschneiden, Einfügen oder Enter im Eingabefeld mit Fokus. */
+    fun fieldAction(action: String): JSObject {
+      val service = instance ?: return fail("Die Bedienungshilfe ist aus")
+      return service.runFieldAction(action)
+    }
+
+    /** Wischt über den Bildschirm: scrollt die App im Vordergrund. */
+    fun scroll(down: Boolean, amount: String): JSObject {
+      val service = instance ?: return fail("Die Bedienungshilfe ist aus")
+      return service.swipe(down, amount)
     }
 
     /** Reine Logik: neuen Feldtext und Cursorposition berechnen. */
@@ -102,20 +133,20 @@ class PasteAccessibilityService : AccessibilityService() {
       return PASSWORD
     }
 
+    // Den Knoten frisch holen: Cursor und Auswahl kommen sonst aus dem Zwischenspeicher von Android
+    // und können veraltet sein (z. B. 0..0). Dann stünde der Text vorn und der Cursor direkt dahinter.
+    field.refresh()
     // Platzhaltertext ("Suchen …") zählt nicht als Inhalt.
     val current = if (field.isShowingHintText) "" else field.text?.toString() ?: ""
+    android.util.Log.i("MurmelField", "Einfügen: ${current.length} Zeichen, Auswahl ${field.textSelectionStart}..${field.textSelectionEnd}")
     val (newText, cursor) = spliced(current, field.textSelectionStart, field.textSelectionEnd, text)
 
     val set = Bundle().apply {
       putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
     }
     if (method != "ime" && field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, set)) {
-      val sel = Bundle().apply {
-        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
-        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
-      }
-      field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
-      lastDetail = "Eingefügt"
+      val placed = placeCursor(field, cursor)
+      lastDetail = if (placed) "Eingefügt" else "Eingefügt (Cursor ließ sich nicht setzen)"
       return INSERTED
     }
 
@@ -134,6 +165,38 @@ class PasteAccessibilityService : AccessibilityService() {
     }
     lastDetail = "Die App erlaubt kein Einfügen von außen (${describe(field)})"
     return CLIPBOARD
+  }
+
+  /** Setzt den Cursor (Anfang = Ende) und prüft nach. */
+  private fun placeCursor(field: AccessibilityNodeInfo, cursor: Int): Boolean =
+    placeSelection(field, cursor, cursor)
+
+  /**
+   * Setzt die Auswahl und prüft nach. Manche Apps (Browser-Felder, Chat-Apps) übernehmen eine
+   * Änderung erst etwas später und springen dabei an den Anfang oder Ende. Darum wird die Auswahl
+   * nach kurzer Pause geprüft und bei Bedarf noch einmal gesetzt.
+   */
+  private fun placeSelection(field: AccessibilityNodeInfo, start: Int, end: Int): Boolean {
+    val sel = Bundle().apply {
+      putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+      putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+    }
+    for (attempt in 0 until 4) {
+      val done = field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+      Thread.sleep(if (attempt == 0) 60L else 130L)
+      field.refresh()
+      android.util.Log.i("MurmelField", "Auswahl setzen $start..$end: Aktion=$done, jetzt ${field.textSelectionStart}..${field.textSelectionEnd} (Versuch $attempt)")
+      if (field.textSelectionStart == start && field.textSelectionEnd == end) return true
+    }
+    // Letzter Versuch über die Eingabemethode (Android 13).
+    val connection = inputMethod?.currentInputConnection
+    if (connection != null) {
+      connection.setSelection(start, end)
+      Thread.sleep(80L)
+      field.refresh()
+      return field.textSelectionStart == start && field.textSelectionEnd == end
+    }
+    return false
   }
 
   /** `true`, wenn der Text per AccessibilityInputConnection eingegeben wurde. */
@@ -157,6 +220,91 @@ class PasteAccessibilityService : AccessibilityService() {
       "Text setzen: ${has(AccessibilityNodeInfo.ACTION_SET_TEXT)}, " +
       "Einfügen: ${has(AccessibilityNodeInfo.ACTION_PASTE)}, " +
       "Eingabemethode: ${if (inputMethod?.currentInputConnection != null) "ja" else "nein"}"
+  }
+
+  private fun readField(): JSObject {
+    val field = findField() ?: return fail("Kein Eingabefeld mit Fokus gefunden")
+    if (field.isPassword) return fail("Passwortfeld: nichts geändert")
+    // Den Knoten frisch holen: Cursor und Auswahl melden sich sonst aus dem Zwischenspeicher von Android
+    // (veraltet, wenn gerade ein Befehl den Cursor bewegt hat).
+    field.refresh()
+    val text = if (field.isShowingHintText) "" else field.text?.toString() ?: ""
+    android.util.Log.i("MurmelField", "Feld lesen: ${text.length} Zeichen, Auswahl ${field.textSelectionStart}..${field.textSelectionEnd}")
+    return ok()
+      .put("text", text)
+      .put("start", field.textSelectionStart)
+      .put("end", field.textSelectionEnd)
+  }
+
+  private fun writeField(text: String, start: Int, end: Int): JSObject {
+    val field = findField() ?: return fail("Kein Eingabefeld mit Fokus gefunden")
+    if (field.isPassword) return fail("Passwortfeld: nichts geändert")
+    // Den Text nur schreiben, wenn er sich ändert: manche Felder setzen den Cursor zurück, sobald
+    // ihnen derselbe Text noch einmal gegeben wird (reine Cursor-Bewegung, "alles markieren").
+    val current = if (field.isShowingHintText) "" else field.text?.toString() ?: ""
+    if (current != text) {
+      val set = Bundle().apply {
+        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+      }
+      if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, set)) {
+        return fail("Die App erlaubt keine Textänderung von außen")
+      }
+    }
+    val placed = placeSelection(field, start, end)
+    lastDetail = if (placed) "Geändert" else "Geändert (Cursor ließ sich nicht setzen)"
+    return ok()
+  }
+
+  private fun runFieldAction(action: String): JSObject {
+    val field = findField() ?: return fail("Kein Eingabefeld mit Fokus gefunden")
+    if (field.isPassword) return fail("Passwortfeld: nichts geändert")
+    val done = when (action) {
+      "copy" -> field.performAction(AccessibilityNodeInfo.ACTION_COPY)
+      "cut" -> field.performAction(AccessibilityNodeInfo.ACTION_CUT)
+      "paste" -> field.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+      "enter" -> pressEnter(field)
+      else -> return fail("Unbekannte Aktion")
+    }
+    return if (done) ok() else fail("Die App erlaubt das nicht")
+  }
+
+  /** Enter im Feld: als Eingabemethode (Android 13), sonst die Enter-Aktion des Felds (Android 11). */
+  private fun pressEnter(field: AccessibilityNodeInfo): Boolean {
+    val connection = inputMethod?.currentInputConnection
+    if (connection != null) {
+      val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER)
+      val up = android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER)
+      connection.sendKeyEvent(down)
+      connection.sendKeyEvent(up)
+      return true
+    }
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+      return field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    }
+    return false
+  }
+
+  private fun swipe(down: Boolean, amount: String): JSObject {
+    val metrics = resources.displayMetrics
+    val width = metrics.widthPixels.toFloat()
+    val height = metrics.heightPixels.toFloat()
+    // Nach unten scrollen heißt: der Finger wischt nach oben.
+    val (from, to, strokes) = when (amount) {
+      "small" -> Triple(0.60f, 0.40f, 1)
+      "large" -> Triple(0.85f, 0.15f, 1)
+      "edge" -> Triple(0.85f, 0.15f, 8)
+      else -> Triple(0.70f, 0.30f, 1)
+    }
+    val gesture = GestureDescription.Builder()
+    for (i in 0 until strokes) {
+      val path = Path().apply {
+        moveTo(width / 2, height * (if (down) from else to))
+        lineTo(width / 2, height * (if (down) to else from))
+      }
+      gesture.addStroke(GestureDescription.StrokeDescription(path, i * 220L, 180L))
+    }
+    val sent = dispatchGesture(gesture.build(), null, null)
+    return if (sent) ok() else fail("Android hat die Wischgeste nicht angenommen")
   }
 
   /** Meldet die Bedienungshilfe als Eingabemethode für das fokussierte Feld an. */

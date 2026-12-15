@@ -131,9 +131,24 @@ pub trait ShortcutAction: Send + Sync {
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
 }
 
+/// Das Kürzel der laufenden Aufnahme (für den Auto-Stopp nach Stille).
+static ACTIVE_BINDING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Kürzel der zuletzt gestarteten Aufnahme; ohne Aufnahme „transcribe“.
+pub fn active_binding() -> String {
+    ACTIVE_BINDING
+        .lock()
+        .map(|b| b.clone())
+        .ok()
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "transcribe".to_string())
+}
+
 // Transcribe Action
 struct TranscribeAction {
     post_process: bool,
+    /// Aufnahme per Befehls-Tastenkürzel: der Satz geht nur an den Befehlsleser.
+    command_mode: bool,
 }
 
 /// Field name for structured output JSON schema
@@ -517,6 +532,24 @@ impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
+
+        crate::selftest_log::line(&format!("Aufnahme-Aktion gestartet: {binding_id}"));
+        if let Ok(mut active) = ACTIVE_BINDING.lock() {
+            *active = binding_id.to_string();
+        }
+
+        // Befehlsmodus: nur mit eingeschalteten Sprachbefehlen, sonst kurze Meldung und keine Aufnahme.
+        if self.command_mode && !crate::murmel_settings::current().commands_enabled {
+            warn!("Command hotkey pressed while voice commands are off");
+            crate::voice_commands::notify_commands_disabled(app);
+            return;
+        }
+        crate::voice_commands::set_command_mode(self.command_mode);
+        // Im Befehlsmodus färbt sich die Aufnahmeanzeige blau (Murmel).
+        {
+            use tauri::Emitter as _;
+            let _ = app.emit("overlay-command-mode", self.command_mode);
+        }
 
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
@@ -913,8 +946,21 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
+                                        // Sprachbefehl? Dann wird er ausgeführt und nicht eingefügt.
+                                        // (Android wertet Befehle schon in `paste_android` aus.)
+                                        let paste_result =
+                                            if cfg!(not(target_os = "android"))
+                                                && crate::voice_commands::handle_text(
+                                                    &ah_clone,
+                                                    &final_text,
+                                                )
+                                            {
+                                                Ok(utils::PasteOutcome::Pasted)
+                                            } else {
+                                                utils::paste(final_text, ah_clone.clone())
+                                            };
                                         let (outcome, notice) =
-                                            match utils::paste(final_text, ah_clone.clone()) {
+                                            match paste_result {
                                                 Ok(utils::PasteOutcome::Pasted) => {
                                                     debug!(
                                                         "Text pasted successfully in {:?}",
@@ -1093,11 +1139,22 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
         "transcribe".to_string(),
         Arc::new(TranscribeAction {
             post_process: false,
+            command_mode: false,
         }) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "transcribe_with_post_process".to_string(),
-        Arc::new(TranscribeAction { post_process: true }) as Arc<dyn ShortcutAction>,
+        Arc::new(TranscribeAction {
+            post_process: true,
+            command_mode: false,
+        }) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "transcribe_command".to_string(),
+        Arc::new(TranscribeAction {
+            post_process: false,
+            command_mode: true,
+        }) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "cancel".to_string(),
