@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter};
 
 #[cfg(feature = "translate-text")]
 mod engine;
+pub mod session;
 
 #[derive(Deserialize)]
 struct CatalogFile {
@@ -54,7 +55,7 @@ pub(crate) fn catalog() -> &'static [Entry] {
 }
 
 impl Entry {
-    fn total_size(&self) -> u64 {
+    pub(crate) fn total_size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }
 }
@@ -71,7 +72,7 @@ pub(crate) fn model_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(root(app)?.join(id))
 }
 
-fn is_downloaded(app: &AppHandle, id: &str) -> bool {
+pub(crate) fn is_downloaded(app: &AppHandle, id: &str) -> bool {
     model_dir(app, id).map(|d| d.join(".complete").exists()).unwrap_or(false)
 }
 
